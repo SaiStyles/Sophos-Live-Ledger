@@ -1,0 +1,4 @@
+# Private pre-settlement reveals (force-added ONLY after PJM settles in daily_pnl.csv)
+reveals/
+logs/
+.DS_Store

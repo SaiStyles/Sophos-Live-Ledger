@@ -1,0 +1,39 @@
+{
+  "code_git_sha": "6b43c255dbf623e363ed8d1dcd8675100f94b332",
+  "completeness_statement": "Single pre-registered live forward track record; mandatory NO_TRADE commitment on flat days; unbroken SHA-256 hash chain from H0; >=2 independent RFC 3161 TSA timestamps strictly prior to Day D-1 11:00 AM America/New_York.",
+  "corridors": [
+    "COMED->DOM",
+    "WESTERN HUB->DOM",
+    "AEP->DOM",
+    "BGE->DOM",
+    "PEPCO->DOM",
+    "COMED->BGE",
+    "WESTERN HUB->BGE",
+    "COMED->PEPCO",
+    "AEP->BGE"
+  ],
+  "created_at_utc": "2026-12-10T13:57:36Z",
+  "gate_closure_local": "11:00:00",
+  "iso": "PJM",
+  "live_window_end": "2027-03-11",
+  "live_window_start": "2026-12-11",
+  "market_tz": "America/New_York",
+  "risk_limits": {
+    "allow_counterflow_reverse": false,
+    "max_counterflow_skew": 0.5,
+    "max_gross_mw_per_hour": 200.0,
+    "max_mw_per_order": 50.0,
+    "max_net_mw_per_node_per_hour": 40.0,
+    "max_paths_per_hour": 3,
+    "min_edge_per_mwh": 3.5,
+    "train_half_life_days": 60.0,
+    "utc_bid_cap_range": [
+      -50.0,
+      50.0
+    ]
+  },
+  "schema_version": "1.0",
+  "strategy": "Sophos v3C Direct-Path Native PJM UTC (Prevailing-Flow, 60d Half-Life)",
+  "target_commit_local": "10:45:00",
+  "uplift_model": "pjm_2026_stress (sink-only BOR, exempt from LOC, plus Schedule 9 fees)"
+}
