@@ -2,3 +2,4 @@
 reveals/
 logs/
 .DS_Store
+.git.lock
