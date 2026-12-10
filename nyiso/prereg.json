@@ -1,0 +1,32 @@
+{
+  "code_git_sha": "c5c95d5afa0b096bf51a5fbd1b97b61e581b148f",
+  "completeness_statement": "Single pre-registered live forward track record (NYISO); mandatory NO_TRADE commitment on flat days; unbroken SHA-256 hash chain from H0; >=2 independent RFC 3161 TSA timestamps strictly prior to Day D-1 05:00:00 America/New_York.",
+  "corridors": [
+    "WEST->LONGIL",
+    "WEST->N.Y.C.",
+    "WEST->CENTRL",
+    "WEST->GENESE",
+    "WEST->CAPITL",
+    "NORTH->LONGIL",
+    "MHK VL->LONGIL",
+    "N.Y.C.->LONGIL"
+  ],
+  "created_at_utc": "2026-12-10T16:12:56Z",
+  "gate_closure_local": "05:00:00",
+  "iso": "NYISO",
+  "live_window_end": "2027-03-12",
+  "live_window_start": "2026-12-12",
+  "market_tz": "America/New_York",
+  "risk_limits": {
+    "decay_half_life_days": 60.0,
+    "max_mw_per_path": 25.0,
+    "max_net_mw_per_zone_per_hour": 40.0,
+    "min_edge_buffer_dollars": 0.75,
+    "min_prob_up": 0.52,
+    "target_daily_vol_dollars": 5000.0
+  },
+  "schema_version": "1.1",
+  "strategy": "Sophos v4 NYISO Hedged Virtual Spreads + Empirical Shift-Factors (60d Half-Life)",
+  "target_commit_local": "04:45:00",
+  "uplift_model": "nyiso_2026_stress (2x Rate Schedule 1 $0.1666/leg + Virtual Supply BPCG $0.45 + 2.5% scarcity)"
+}

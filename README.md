@@ -1,14 +1,18 @@
-# Sophos — Live Pre-Committed PJM Up-To-Congestion (UTC) Audit Ledger
+# Sophos — Cryptographically Verified Live US Wholesale Power Audit Ledger
 
-Public, cryptographically verifiable forward paper-trading ledger for **Sophos v3C** (Native PJM Up-To-Congestion physical congestion engine).
+Append-only, zero-trust pre-gate commitment ledger for **Sophos** quantitative power trading strategies, stamped daily by **4 independent RFC 3161 Timestamp Authorities** (`Sigstore`, `GitHub`, `DigiCert`, `Sectigo`).
 
-## How to Independently Verify (Zero Trust)
-Requires only Python 3.9+ and `openssl` (no third-party packages):
+## Active Live Book — NYISO (`nyiso/`)
+- **Strategy:** Sophos v4 Pure-MIS NYISO Hedged Virtual Spreads + Empirical Shift-Factors (`R^2 = 0.9847`, 60-day half-life, 40 MW/zone cap, 8 corridors across NYISO's directly biddable 11 Load Zones).
+- **Live Forward Window:** `2026-12-12` → `2027-03-12` (90 days; daily commitments strictly before `05:00 AM America/New_York` Day D-1 gate closure).
+- **Genesis Hash `H0` (`nyiso/prereg.json` SHA-256):** `29c06ae84941664104330120a0ae71f8198b34516146f4a9faf67dabd1aa91d1`
+- **Pinned Code Commit (`Sophos`):** `c5c95d5afa0b096bf51a5fbd1b97b61e581b148f`
+
+## Zero-Dependency Independent Verification
+Anyone can verify the entire hash chain, RFC 3161 pre-gate timestamps, and post-settlement reveals with standard Python 3 + OpenSSL (no external packages):
+
 ```bash
-python3 verify.py
+python3 verify.py nyiso
 ```
 
-## Protocol
-1. **Day-0 Pre-Registration (`prereg.json`):** Locks strategy spec, git code SHA, 9-corridor PJM UTC universe, 40 MW per-node net cap, and 2026 PJM stress uplift rules into Genesis Hash `H0` (`prereg_tsa/*.tsr`).
-2. **Pre-Gate Daily Commitments (`commits/<YYYY-MM-DD>/`):** Committed daily at **10:45 AM `America/New_York`** (strictly before PJM’s 11:00 AM ET Day-Ahead Market close), hash-chained to the prior day (`prev_hash`) and stamped by **≥2 independent RFC 3161 Timestamp Authorities** (Sigstore, GitHub, DigiCert, Sectigo). Flat days commit an explicit `NO_TRADE` leaf.
-3. **Post-Settlement Reveals (`reveals/<YYYY-MM-DD>/`):** Published strictly *after* PJM clears and settles Real-Time LMPs, together with `daily_pnl.csv` and `tearsheet.md`.
+*(Legacy Day-0 PJM pre-registration at root `prereg.json` is preserved append-only and paused pending re-mapping onto PJM's 47 UTC-eligible `*_RESID_AGG` / hub pnodes.)*

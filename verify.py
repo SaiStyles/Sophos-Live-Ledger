@@ -58,17 +58,23 @@ def parse_tsr(tsr_path: Path) -> tuple[bool, dt.datetime | None, str]:
 
 
 def main() -> int:
-    root = Path(__file__).resolve().parent
+    base = Path(__file__).resolve().parent
+    root = (base / sys.argv[1]).resolve() if len(sys.argv) > 1 else base
     prereg = root / "prereg.json"
     if not prereg.is_file():
-        print("FAIL: missing prereg.json")
+        print(f"FAIL: missing {prereg}")
         return 1
 
+    prereg_data = json.loads(prereg.read_text(encoding="utf-8"))
+    raw_gate = str(prereg_data.get("gate_closure_local", "11:00:00"))
+    gate_hr = int(raw_gate.split(":")[0])
+    tz_et = ZoneInfo(str(prereg_data.get("market_tz", "America/New_York")))
+
     h0 = sha256_bytes(prereg.read_bytes())
+    print(f"ISO: {prereg_data.get('iso', 'PJM')} | Gate: Day D-1 {raw_gate} {prereg_data.get('market_tz', 'America/New_York')}")
     print(f"Genesis H0 (prereg.json SHA-256): {h0}")
     expected_prev = h0
     errors: list[str] = []
-    tz_et = ZoneInfo("America/New_York")
 
     commits_dir = root / "commits"
     days = sorted(d for d in commits_dir.iterdir() if d.is_dir() and (d / "commit.json").is_file()) if commits_dir.is_dir() else []
@@ -83,9 +89,9 @@ def main() -> int:
             errors.append(f"{op_day}: broken prev_hash chain")
         expected_prev = csha
 
-        # PJM DAM gate closure: Day D-1 at 11:00:00 America/New_York (DST-safe)
+        # ISO DAM gate closure: Day D-1 at gate_hr:00:00 America/New_York (DST-safe)
         d_date = dt.date.fromisoformat(op_day) - dt.timedelta(days=1)
-        gate_utc = dt.datetime(d_date.year, d_date.month, d_date.day, 11, 0, 0, tzinfo=tz_et).astimezone(dt.timezone.utc)
+        gate_utc = dt.datetime(d_date.year, d_date.month, d_date.day, gate_hr, 0, 0, tzinfo=tz_et).astimezone(dt.timezone.utc)
 
         valid_tsas = 0
         for tsr in sorted(ddir.glob("commit.*.tsr")):
