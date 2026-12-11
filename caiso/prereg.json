@@ -1,0 +1,42 @@
+{
+  "code_git_sha": "cf55aecdbdcf6a94a3389ceee9d31555f014a929",
+  "completeness_statement": "Single pre-registered live forward track record (CAISO); mandatory NO_TRADE commitment on flat/unavailable days; unbroken SHA-256 hash chain from H0; >=2 independent RFC 3161 TSA timestamps strictly prior to Day D-1 22:45:00 America/Los_Angeles.",
+  "corridors": [
+    "TH_SP15_GEN-APND",
+    "TH_NP15_GEN-APND"
+  ],
+  "created_at_utc": "2026-12-11T12:28:39Z",
+  "gate_closure_local": "22:45:00",
+  "iso": "CAISO",
+  "live_window_end": "2027-03-12",
+  "live_window_start": "2026-12-12",
+  "market_tz": "America/Los_Angeles",
+  "risk_limits": {
+    "dam_lookback_days": 14,
+    "degradation_cost_per_mwh": 15.0,
+    "dt_hours": 0.25,
+    "energy_mwh": 400.0,
+    "eta_split": "sqrt(rte)",
+    "horizon_extra_hours": 12,
+    "initial_soc": 0.5,
+    "lock_time_soc_rule": "interval_end_utc <= hour_start_utc - 75m; daily_discharged reset when lock_day != op_day",
+    "max_curve_points": 10,
+    "max_daily_cycles": 1.5,
+    "n_soc_bins": 80,
+    "oasis_dam_version": 1,
+    "oasis_fmm_version": 3,
+    "power_mw": 100.0,
+    "price_cap": 2000.0,
+    "price_floor": -150.0,
+    "rte": 0.86,
+    "rtm_gate_lead_minutes": 75,
+    "settlement_mode": "pure_fmm_physical_only",
+    "soc_max": 0.95,
+    "soc_min": 0.05,
+    "wear_convention": "discharge_only"
+  },
+  "schema_version": "1.1",
+  "strategy": "Sophos CAISO Pure-Physics Hourly Cycle-Cap Analytical SDP (Zero-ML, Pure FMM, 100MW/400MWh)",
+  "target_commit_local": "14:15:00",
+  "uplift_model": "caiso_2026_bess ($15.00/MWh discharge wear, 86% RTE, 1.5 cyc/day cap; illustrative $0.50/MWh GMC on |MW| logged separately)"
+}
