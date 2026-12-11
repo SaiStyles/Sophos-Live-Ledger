@@ -201,6 +201,41 @@ def main() -> int:
             continue
         days.append(d)
 
+    now_utc = dt.datetime.now(dt.timezone.utc)
+    today_local = now_utc.astimezone(tz_et).date()
+
+    # Anti-cherry-picking completeness check: every window date whose gate has passed MUST be committed
+    if prereg_data.get("live_window_start") and prereg_data.get("live_window_end"):
+        w_start = dt.date.fromisoformat(str(prereg_data["live_window_start"]))
+        w_end = dt.date.fromisoformat(str(prereg_data["live_window_end"]))
+        committed_set = {d.name for d in days}
+        cur_d = w_start
+        while cur_d <= w_end:
+            d_str = cur_d.isoformat()
+            d_gate = dt.datetime.combine(cur_d - dt.timedelta(days=1), gate_t, tzinfo=tz_et).astimezone(dt.timezone.utc)
+            if d_gate < now_utc and d_str not in committed_set:
+                errors.append(f"{d_str}: missing required pre-gate commitment (gate {d_gate.isoformat()} passed)")
+            cur_d += dt.timedelta(days=1)
+
+    # Verify any TSA-stamped addenda under addenda/*.md
+    addenda_dir = root / "addenda"
+    if addenda_dir.is_dir():
+        for md_file in sorted(addenda_dir.glob("*.md")):
+            a_sha = sha256_bytes(md_file.read_bytes())
+            a_tsrs = sorted(addenda_dir.glob(f"{md_file.stem}.*.tsr"))
+            if not a_tsrs:
+                continue
+            a_signers: set[str] = set()
+            for atsr in a_tsrs:
+                granted, gtime, msha, alg, sfp = parse_tsr(atsr)
+                crypto_ok, crypto_err = verify_tsr_crypto(md_file, atsr, ca_files)
+                if not granted or gtime is None or alg != "sha256" or msha != a_sha or not crypto_ok:
+                    errors.append(f"addenda/{atsr.name}: verification failed ({crypto_err or 'invalid token/digest'})")
+                    continue
+                a_signers.add(sfp or atsr.name)
+            if len(a_signers) < 2:
+                errors.append(f"addenda/{md_file.name}: only {len(a_signers)}/2 distinct verified TSA tokens")
+
     revealed = 0
     for ddir in days:
         op_day = ddir.name
@@ -245,6 +280,9 @@ def main() -> int:
         has_salt = (rdir / "salt.txt").is_file()
         if has_bids != has_salt:
             errors.append(f"{op_day}: partial reveal directory (bids.csv={has_bids}, salt.txt={has_salt})")
+        elif not has_bids and not has_salt:
+            if dt.date.fromisoformat(op_day) <= today_local - dt.timedelta(days=2):
+                errors.append(f"{op_day}: missing required post-settlement reveal (op_day <= {today_local - dt.timedelta(days=2)})")
         elif has_bids and has_salt:
             revealed += 1
             salt = (rdir / "salt.txt").read_text(encoding="utf-8").strip()
