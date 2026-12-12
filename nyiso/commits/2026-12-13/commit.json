@@ -1,0 +1,11 @@
+{
+  "code_git_sha": "278e8cc4713f3f4300dd92448036712aa4ceee76",
+  "created_at_utc": "2026-12-12T09:45:31Z",
+  "instrument": "VS_VL_SPREAD",
+  "is_no_trade": true,
+  "iso": "NYISO",
+  "leaf_hash": "264267dd6241380b78bea700c4311badea6cd87624d3d15fa0e1312be4ec9a72",
+  "n_orders": 0,
+  "operating_day": "2026-12-13",
+  "prev_hash": "7e69b79a00808b57b134e421a26da9ac466966bd25abb0f701a5e1f34bf2489a"
+}
