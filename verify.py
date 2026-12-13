@@ -389,9 +389,12 @@ def _validate_reveal_payload(
     expected_iso: str,
     tz_local: dt.tzinfo,
     allowed_locations: set[str],
+    allowed_corridors: set[str] | None = None,
+    risk_limits: dict[str, object] | None = None,
 ) -> tuple[int, list[str]]:
-    """Strictly validate revealed bids.csv schema, timestamps, hubs, finiteness & row count."""
+    """Strictly validate revealed bids.csv schema, timestamps, hubs/corridors, caps, finiteness & row count."""
     errs: list[str] = []
+    rl = risk_limits or {}
     text = bid_bytes.decode("utf-8", errors="replace").strip()
     non_empty = [ln for ln in text.splitlines() if ln.strip()]
     if not non_empty:
@@ -400,8 +403,8 @@ def _validate_reveal_payload(
     if non_empty[0].startswith("NO_TRADE"):
         if len(non_empty) != 1:
             errs.append(f"{op_day}: NO_TRADE reveal contains unexpected extra lines ({len(non_empty)})")
-        if f"operating_day={op_day}" not in non_empty[0]:
-            errs.append(f"{op_day}: NO_TRADE reveal operating_day mismatch")
+        if not re.fullmatch(rf"NO_TRADE,operating_day={re.escape(op_day)}(?:,reason=[^,\s]+)?", non_empty[0]):
+            errs.append(f"{op_day}: NO_TRADE reveal header malformed or operating_day mismatch")
         return 0, errs
 
     header = non_empty[0]
@@ -413,6 +416,7 @@ def _validate_reveal_payload(
         if header != CAISO_POLICY_HEADER:
             errs.append(f"{op_day}: unexpected CAISO policy CSV header '{header[:80]}'")
             return len(data_lines), errs
+        expected_bins = int(rl["n_soc_bins"]) if rl.get("n_soc_bins") is not None else None
         seen_keys: set[tuple[str, str]] = set()
         for idx, ln in enumerate(data_lines, start=1):
             parts = ln.split(",")
@@ -430,6 +434,9 @@ def _validate_reveal_payload(
                 h_utc = h_utc.astimezone(dt.timezone.utc)
             except Exception as exc:
                 errs.append(f"{op_day}: CAISO row {idx} invalid hour_utc '{h_str}' ({exc})")
+                break
+            if h_utc.minute != 0 or h_utc.second != 0 or h_utc.microsecond != 0:
+                errs.append(f"{op_day}: CAISO row {idx} hour_utc '{h_str}' is not top-of-hour")
                 break
             h_loc_day = h_utc.astimezone(tz_local).date().isoformat()
             if h_loc_day != op_day:
@@ -455,6 +462,12 @@ def _validate_reveal_payload(
             if not (math.isfinite(dam_v) and math.isfinite(tv_v) and math.isfinite(mu_v)):
                 errs.append(f"{op_day}: CAISO row {idx} non-finite scalar")
                 break
+            if mu_v < 0.0:
+                errs.append(f"{op_day}: CAISO row {idx} negative mu_cyc={mu_v}")
+                break
+            if expected_bins is not None and n_bins != expected_bins:
+                errs.append(f"{op_day}: CAISO row {idx} n_soc_bins={n_bins} != prereg {expected_bins}")
+                break
             if n_bins <= 0 or len(nu_vals) != n_bins or not all(math.isfinite(v) for v in nu_vals):
                 errs.append(f"{op_day}: CAISO row {idx} invalid nu_next vector (len={len(nu_vals)}, n_bins={n_bins})")
                 break
@@ -464,6 +477,10 @@ def _validate_reveal_payload(
     if header != UTC_ORDER_HEADER:
         errs.append(f"{op_day}: unexpected order CSV header '{header[:80]}'")
         return len(data_lines), errs
+    max_path_mw = float(rl["max_mw_per_path"]) if rl.get("max_mw_per_path") is not None else None
+    max_zone_net = float(rl["max_net_mw_per_zone_per_hour"]) if rl.get("max_net_mw_per_zone_per_hour") is not None else None
+    seen_orders: set[tuple[int, str, str]] = set()
+    zone_net_by_hr: dict[tuple[int, str], float] = {}
     for idx, ln in enumerate(data_lines, start=1):
         parts = ln.split(",")
         if len(parts) != 7:
@@ -483,6 +500,25 @@ def _validate_reveal_payload(
         if not (0 <= hr <= 23 and math.isfinite(mw) and mw > 0.0 and math.isfinite(cap) and src and snk):
             errs.append(f"{op_day}: order row {idx} out-of-range values")
             break
+        path_key = f"{src}->{snk}"
+        if allowed_corridors and path_key not in allowed_corridors:
+            errs.append(f"{op_day}: order row {idx} corridor '{path_key}' not in prereg corridors")
+            break
+        ord_key = (hr, src, snk)
+        if ord_key in seen_orders:
+            errs.append(f"{op_day}: duplicate order entry {ord_key}")
+            break
+        seen_orders.add(ord_key)
+        if max_path_mw is not None and mw > max_path_mw + 0.01:
+            errs.append(f"{op_day}: order row {idx} mw={mw} exceeds prereg max_mw_per_path={max_path_mw}")
+            break
+        zone_net_by_hr[(hr, src)] = zone_net_by_hr.get((hr, src), 0.0) - mw
+        zone_net_by_hr[(hr, snk)] = zone_net_by_hr.get((hr, snk), 0.0) + mw
+    if max_zone_net is not None and not errs:
+        for (hr, z), net_mw in sorted(zone_net_by_hr.items()):
+            if abs(net_mw) > max_zone_net + 0.1:
+                errs.append(f"{op_day}: hr={hr} zone '{z}' net_mw={net_mw:.2f} exceeds prereg cap {max_zone_net}")
+                break
     return len(data_lines), errs
 
 
@@ -504,7 +540,10 @@ def verify_ledger_dir(root: Path, as_of_utc: dt.datetime | None = None) -> int:
     gate_t = dt.time.fromisoformat(raw_gate)
     tz_et = _resolve_tz(str(prereg_data.get("market_tz", "America/New_York")))
     expected_iso = str(prereg_data.get("iso", "PJM")).upper()
-    allowed_locations = {str(x) for x in prereg_data.get("corridors", []) if "->" not in str(x)}
+    raw_corridors = [str(x) for x in prereg_data.get("corridors", [])]
+    allowed_locations = {x for x in raw_corridors if "->" not in x}
+    allowed_corridors = {x for x in raw_corridors if "->" in x}
+    risk_limits = prereg_data.get("risk_limits") if isinstance(prereg_data.get("risk_limits"), dict) else {}
 
     h0 = sha256_bytes(prereg.read_bytes())
     print(f"ISO: {expected_iso} | Gate: Day D-1 {raw_gate} {prereg_data.get('market_tz', 'America/New_York')}")
@@ -624,6 +663,7 @@ def verify_ledger_dir(root: Path, as_of_utc: dt.datetime | None = None) -> int:
     revealed = 0
     revealed_days: set[str] = set()
     committed_days: set[str] = set()
+    commit_meta: dict[str, dict[str, object]] = {}
     for ddir in days:
         op_day = ddir.name
         op_date = dt.date.fromisoformat(op_day)
@@ -639,6 +679,7 @@ def verify_ledger_dir(root: Path, as_of_utc: dt.datetime | None = None) -> int:
         except Exception as exc:
             errors.append(f"{op_day}: invalid commit.json ({exc})")
             continue
+        commit_meta[op_day] = cdata
 
         if cdata.get("operating_day") != op_day:
             errors.append(f"{op_day}: payload operating_day '{cdata.get('operating_day')}' != dir '{op_day}'")
@@ -715,6 +756,8 @@ def verify_ledger_dir(root: Path, as_of_utc: dt.datetime | None = None) -> int:
                     expected_iso=expected_iso,
                     tz_local=tz_et,
                     allowed_locations=allowed_locations,
+                    allowed_corridors=allowed_corridors,
+                    risk_limits=risk_limits,
                 )
                 errors.extend(payload_errs)
                 if cdata.get("n_orders") is not None and n_orders != int(cdata["n_orders"]):
@@ -722,9 +765,15 @@ def verify_ledger_dir(root: Path, as_of_utc: dt.datetime | None = None) -> int:
                 if cdata.get("is_no_trade") is not None and (n_orders == 0) != bool(cdata["is_no_trade"]):
                     errors.append(f"{op_day}: revealed is_no_trade mismatch")
 
-    # Strict validation of settled daily_pnl.csv if published (F-H4)
+    # Strict validation of settled daily_pnl.csv (L-H3: mandatory once any committed day <= today_local - 2)
     pnl_csv = root / "daily_pnl.csv"
-    if pnl_csv.is_file() and pnl_csv.stat().st_size > 0:
+    due_settled_days = sorted(d for d in committed_days if dt.date.fromisoformat(d) <= today_local - dt.timedelta(days=2))
+    has_pnl = pnl_csv.is_file() and pnl_csv.stat().st_size > 0
+    if due_settled_days and not has_pnl:
+        errors.append(
+            f"daily_pnl.csv: missing or empty despite committed days <= {today_local - dt.timedelta(days=2)} ({due_settled_days[0]}..{due_settled_days[-1]})"
+        )
+    if has_pnl:
         _NON_NUMERIC_COLS = {
             "op_day", "status", "is_no_trade", "fmm_sha256", "price_sha256",
             "reason", "notes", "note", "settle_code_git_sha",
@@ -737,7 +786,13 @@ def verify_ledger_dir(root: Path, as_of_utc: dt.datetime | None = None) -> int:
                 if not fields or fields[0] != "op_day":
                     errors.append(f"daily_pnl.csv: first column must be 'op_day', got {fields[:1]}")
                 else:
+                    if expected_iso == "CAISO" and "fmm_sha256" not in fields:
+                        errors.append("daily_pnl.csv: missing mandatory CAISO provenance column 'fmm_sha256'")
+                    if expected_iso == "NYISO" and "price_sha256" not in fields:
+                        errors.append("daily_pnl.csv: missing mandatory NYISO provenance column 'price_sha256'")
                     prev_day = ""
+                    run_cum_pnl = 0.0
+                    run_cum_gmc = 0.0
                     for r_idx, row in enumerate(reader, start=1):
                         if None in row or any(v is None for v in row.values()):
                             errors.append(f"daily_pnl.csv row {r_idx}: malformed column count")
@@ -755,7 +810,11 @@ def verify_ledger_dir(root: Path, as_of_utc: dt.datetime | None = None) -> int:
                         if w_start is not None and w_end is not None and not (w_start <= d_o <= w_end):
                             errors.append(f"daily_pnl.csv row {r_idx}: op_day '{d_s}' outside window [{w_start}..{w_end}]")
                         status = str(row.get("status", "")).strip().upper()
+                        cmeta = commit_meta.get(d_s, {})
+                        is_committed_no_trade = bool(cmeta.get("is_no_trade", False)) if d_s in commit_meta else False
                         if "status" in fields and status == "UNSCORED":
+                            if d_s in committed_days:
+                                errors.append(f"daily_pnl.csv row {r_idx}: committed day '{d_s}' cannot be marked UNSCORED")
                             for col, raw_v in row.items():
                                 if col in _NON_NUMERIC_COLS or col.startswith("cum_") or col.endswith(("_day_oracle_$", "_end_soc")):
                                     continue
@@ -767,13 +826,31 @@ def verify_ledger_dir(root: Path, as_of_utc: dt.datetime | None = None) -> int:
                                     pass
                         elif d_s not in revealed_days:
                             errors.append(f"daily_pnl.csv row {r_idx}: settled day '{d_s}' has no verified reveal")
-                        if "is_no_trade" in fields and str(row.get("is_no_trade", "")).strip().lower() not in ("true", "false"):
-                            errors.append(f"daily_pnl.csv row {r_idx}: invalid boolean is_no_trade '{row.get('is_no_trade')}'")
+                        if "is_no_trade" in fields:
+                            raw_nt = str(row.get("is_no_trade", "")).strip().lower()
+                            if raw_nt not in ("true", "false"):
+                                errors.append(f"daily_pnl.csv row {r_idx}: invalid boolean is_no_trade '{row.get('is_no_trade')}'")
+                            elif d_s in commit_meta and (raw_nt == "true") != is_committed_no_trade:
+                                errors.append(
+                                    f"daily_pnl.csv row {r_idx}: is_no_trade={raw_nt} != commit.json ({is_committed_no_trade})"
+                                )
+                        if is_committed_no_trade and d_s in commit_meta:
+                            for col, raw_v in row.items():
+                                if col in _NON_NUMERIC_COLS or col.startswith("cum_") or col.endswith(("_day_oracle_$", "_end_soc")):
+                                    continue
+                                try:
+                                    if abs(float(raw_v)) > 1e-9:
+                                        errors.append(f"daily_pnl.csv row {r_idx}: NO_TRADE day '{d_s}' has non-zero {col}={raw_v}")
+                                        break
+                                except ValueError:
+                                    pass
                         for h_col in ("fmm_sha256", "price_sha256"):
                             if h_col in fields:
                                 h_val = str(row.get(h_col, "")).strip()
                                 if not re.fullmatch(r"[0-9a-fA-F]{64}", h_val):
                                     errors.append(f"daily_pnl.csv row {r_idx}: missing or malformed {h_col}")
+                        nums: dict[str, float] = {}
+                        num_err = False
                         for col, raw_v in row.items():
                             if col in _NON_NUMERIC_COLS:
                                 continue
@@ -781,14 +858,40 @@ def verify_ledger_dir(root: Path, as_of_utc: dt.datetime | None = None) -> int:
                                 fv = float(raw_v)
                             except ValueError:
                                 errors.append(f"daily_pnl.csv row {r_idx}: non-numeric {col}='{raw_v}'")
+                                num_err = True
                                 break
                             if not math.isfinite(fv):
                                 errors.append(f"daily_pnl.csv row {r_idx}: non-finite {col}='{raw_v}'")
+                                num_err = True
                                 break
-                    for r_day in sorted(revealed_days):
+                            nums[col] = fv
+                        if not num_err:
+                            # Cross-check internal CSV arithmetic identities
+                            if {"gross_pnl", "friction_cost", "net_pnl"}.issubset(nums):
+                                if abs(nums["net_pnl"] - (nums["gross_pnl"] - nums["friction_cost"])) > 0.05:
+                                    errors.append(
+                                        f"daily_pnl.csv row {r_idx}: net_pnl != gross_pnl - friction_cost"
+                                    )
+                            hub_pnl_cols = [c for c in nums if c.endswith("_net_pnl_$") and c not in ("total_net_pnl_$", "cum_net_pnl_$")]
+                            if hub_pnl_cols and "total_net_pnl_$" in nums:
+                                if abs(nums["total_net_pnl_$"] - sum(nums[c] for c in hub_pnl_cols)) > 0.05:
+                                    errors.append(f"daily_pnl.csv row {r_idx}: total_net_pnl_$ != sum of hub net_pnl")
+                            hub_gmc_cols = [c for c in nums if c.endswith("_after_gmc_$") and c not in ("total_after_gmc_$", "cum_after_gmc_$")]
+                            if hub_gmc_cols and "total_after_gmc_$" in nums:
+                                if abs(nums["total_after_gmc_$"] - sum(nums[c] for c in hub_gmc_cols)) > 0.05:
+                                    errors.append(f"daily_pnl.csv row {r_idx}: total_after_gmc_$ != sum of hub after_gmc")
+                            if "total_net_pnl_$" in nums and "cum_net_pnl_$" in nums:
+                                run_cum_pnl += nums["total_net_pnl_$"]
+                                if abs(nums["cum_net_pnl_$"] - run_cum_pnl) > 0.10:
+                                    errors.append(f"daily_pnl.csv row {r_idx}: cum_net_pnl_$ inconsistent with running sum")
+                            if "total_after_gmc_$" in nums and "cum_after_gmc_$" in nums:
+                                run_cum_gmc += nums["total_after_gmc_$"]
+                                if abs(nums["cum_after_gmc_$"] - run_cum_gmc) > 0.10:
+                                    errors.append(f"daily_pnl.csv row {r_idx}: cum_after_gmc_$ inconsistent with running sum")
+                    for r_day in sorted(revealed_days | committed_days):
                         if dt.date.fromisoformat(r_day) <= today_local - dt.timedelta(days=2) and r_day not in settled_days:
                             errors.append(
-                                f"daily_pnl.csv: missing settled row for revealed day '{r_day}' (op_day <= {today_local - dt.timedelta(days=2)})"
+                                f"daily_pnl.csv: missing settled row for day '{r_day}' (op_day <= {today_local - dt.timedelta(days=2)})"
                             )
         except Exception as exc:
             errors.append(f"daily_pnl.csv: failed to parse ({exc})")
