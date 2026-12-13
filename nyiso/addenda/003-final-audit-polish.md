@@ -1,0 +1,14 @@
+# Addendum 003 — CMS-Only RFC 3161 Verification & Pre-Settlement Ops Hardening
+
+- **Issued prior to Day-3 Gate Closure:** `2026-12-13` (< `05:00:00 America/New_York` for Operating Day `2026-12-14`)
+- **Immutable Genesis Reference (`nyiso/prereg.json` `H0`):** `29c06ae84941664104330120a0ae71f8198b34516146f4a9faf67dabd1aa91d1`
+- **Previous Pinned Running Code SHA (Addendum 002):** `87e011c7924fb3f315399c9db943ae73986398c0`
+- **New Running Code SHA (`Sophos` `main`):** `f6eddbd06cef9387b5ef1b088978339ca3dd547a`
+
+## Zero Alpha / Strategy Change Declaration
+This operational addendum introduces **ZERO changes** to the NYISO strategy, model architecture, 35 features, 8 corridors, `40 MW/zone` per-hour net cap, 60-day exponential decay, `min_prob_up=0.52` threshold, or pre-registered stress uplift formula (`2 x $0.1666 + $0.45 + 2.5% * max(0, rtm_src - dam_src)`). Every commit already stamped under `278e8cc` (`2026-12-12`, `2026-12-13`) remains untouched.
+
+## Exact Operational & Verifier Fixes (`87e011c` -> `f6eddbd`)
+1. **CMS-Only RFC 3161 Token Verification (`audit.py`, `verify.py`):** Eliminated unsigned `PKIStatusInfo.statusString` newline-injection vectors by stripping outer `PKIStatusInfo` via `openssl ts -reply -token_out`, parsing `TSTInfo` strictly from the signed CMS `TimeStampToken` (`-token_in -text` after `TST info:`), and verifying `-token_in` directly against the 4 pinned root authorities. Added pure-Python US-DST `tzinfo` fallback for stock Windows Python lacking `tzdata`, macOS Homebrew OpenSSL 3 preference, and `"unrecognized flag"` LibreSSL `-attime` fallback.
+2. **Addendum & `daily_pnl.csv` Verifier Hardening (`audit.py`, `verify.py`):** Required every addendum under `addenda/*.md` to bind the ledger's exact Genesis `H0` (blocking cross-ledger replay), anchored `_ADDENDUM_SHA_RE` strictly to declaration bullet lines, prevented dot-prefix `.tsr` stem collisions, enforced addendum TSA `< min(commit_tsa_times)`, and tightened `daily_pnl.csv` validation across both NYISO and CAISO (mandatory verified reveal for every non-`UNSCORED` row, mandatory 64-hex `price_sha256`/`fmm_sha256`, finite numeric checks, and post-`D+2` settled completeness).
+3. **NYISO Settlement Integrity & Pre-Gate Fallback Budget (`nyiso_runner.py`, `nyiso.py`, `daily_nyiso_settle.sh`, systemd units):** `settle_nyiso_live_ledger` now verifies `salted_leaf_hash(bids.csv, salt.txt) == commit.json["leaf_hash"]` before scoring, enforces `prereg.json` window bounds, and parses orders strictly (`strict=True`). Bounded MIS HTTP retry/timeout budgets (`timeout=12s, retries=2`) under `--fallback-no-trade`, raised `TimeoutStartSec=300`, added `AccuracySec=5s` on `sophos-nyiso-commit.timer`, and guarded `daily_nyiso_settle.sh` `git commit` pathspecs against missing pre-Day-1 `daily_pnl.csv`.

@@ -20,23 +20,92 @@ import datetime as dt
 import hashlib
 import json
 import math
+import os
 import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 _OPENSSL_MONTHS: dict[str, int] = {
     "Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6,
     "Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12,
 }
 
+
+class _UsDstTz(dt.tzinfo):
+    """Pure-Python US DST fallback (2007+ rules) for stock Windows Python lacking `tzdata`."""
+
+    def __init__(self, name: str, std_hours: int, std_abbr: str, dst_abbr: str) -> None:
+        self._name = name
+        self._std = dt.timedelta(hours=std_hours)
+        self._dst = dt.timedelta(hours=std_hours + 1)
+        self._std_abbr = std_abbr
+        self._dst_abbr = dst_abbr
+
+    @staticmethod
+    def _nth_sunday(year: int, month: int, n: int) -> dt.date:
+        first = dt.date(year, month, 1)
+        offset = (6 - first.weekday()) % 7
+        return first + dt.timedelta(days=offset + 7 * (n - 1))
+
+    def _is_dst(self, d: dt.datetime | None) -> bool:
+        if d is None:
+            return False
+        start = dt.datetime.combine(self._nth_sunday(d.year, 3, 2), dt.time(2, 0))
+        end = dt.datetime.combine(self._nth_sunday(d.year, 11, 1), dt.time(2, 0))
+        naive = d.replace(tzinfo=None)
+        if start <= naive < end:
+            if end - dt.timedelta(hours=1) <= naive < end and getattr(d, "fold", 0) == 1:
+                return False
+            return True
+        return False
+
+    def utcoffset(self, d: dt.datetime | None) -> dt.timedelta:
+        return self._dst if self._is_dst(d) else self._std
+
+    def dst(self, d: dt.datetime | None) -> dt.timedelta:
+        return dt.timedelta(hours=1) if self._is_dst(d) else dt.timedelta(0)
+
+    def tzname(self, d: dt.datetime | None) -> str:
+        return self._dst_abbr if self._is_dst(d) else self._std_abbr
+
+
+_US_TZ_FALLBACKS: dict[str, tuple[int, str, str]] = {
+    "America/New_York": (-5, "EST", "EDT"),
+    "America/Chicago": (-6, "CST", "CDT"),
+    "America/Los_Angeles": (-8, "PST", "PDT"),
+}
+
+
+def _resolve_tz(tz_name: str) -> dt.tzinfo:
+    try:
+        return ZoneInfo(tz_name)
+    except ZoneInfoNotFoundError:
+        if tz_name.upper() in ("UTC", "ETC/UTC"):
+            return dt.timezone.utc
+        if tz_name in _US_TZ_FALLBACKS:
+            std_h, std_a, dst_a = _US_TZ_FALLBACKS[tz_name]
+            return _UsDstTz(tz_name, std_h, std_a, dst_a)
+        raise RuntimeError(
+            f"Timezone '{tz_name}' unavailable (install Python package `tzdata` on Windows: `pip install tzdata`)."
+        ) from None
+
+
+def _openssl_bin() -> str:
+    """Prefer OpenSSL 3 over macOS LibreSSL when Homebrew OpenSSL is installed."""
+    for cand in ("/opt/homebrew/opt/openssl@3/bin/openssl", "/usr/local/opt/openssl@3/bin/openssl"):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return "openssl"
+
+
 CAISO_POLICY_HEADER = "operating_day,hour_utc,location,dam_spp,term_val,mu_cyc,n_soc_bins,nu_next"
 UTC_ORDER_HEADER = "operating_day,hour,source,sink,mw,max_bid_spread,tag"
 _ADDENDUM_SHA_RE = re.compile(
-    r"(?:Running Code SHA|Pinned Code Commit)[^\n]*`([0-9a-fA-F]{40})`",
-    flags=re.IGNORECASE,
+    r"^\s*-\s*\*\*(?!Previous\b)[^*\n]*(?:Running Code SHA|Pinned Code Commit)[^*\n]*\*\*:?\s*`([0-9a-fA-F]{40})`",
+    flags=re.IGNORECASE | re.MULTILINE,
 )
 
 # Hardcoded authentic public TSA trust anchors: authority -> (root_ca_pem, untrusted_intermediate_pem).
@@ -206,24 +275,47 @@ def _parse_openssl_ts(raw_t: str) -> dt.datetime | None:
         return None
 
 
-def parse_tsr(tsr_path: Path) -> tuple[bool, dt.datetime | None, str, str]:
+def _extract_signed_tst_der(tsr_path: Path) -> bytes | None:
+    """Strip unsigned outer PKIStatusInfo and return ONLY the CMS-signed TimeStampToken DER."""
     res = subprocess.run(
-        ["openssl", "ts", "-reply", "-in", str(tsr_path), "-text"],
+        [_openssl_bin(), "ts", "-reply", "-in", str(tsr_path), "-token_out"],
         capture_output=True,
-        text=True,
         check=False,
     )
+    if res.returncode != 0 or not res.stdout:
+        return None
+    return res.stdout
+
+
+def parse_tsr(tsr_path: Path) -> tuple[bool, dt.datetime | None, str, str]:
+    """Parse TSTInfo STRICTLY from the CMS-signed TimeStampToken (immune to unsigned PKIStatusInfo injection)."""
+    tok_der = _extract_signed_tst_der(tsr_path)
+    if not tok_der:
+        return False, None, "", ""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tok_path = Path(tmpdir) / "token.der"
+        tok_path.write_bytes(tok_der)
+        res = subprocess.run(
+            [_openssl_bin(), "ts", "-reply", "-in", str(tok_path), "-token_in", "-text"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
     if res.returncode != 0:
         return False, None, "", ""
     out = res.stdout
-    granted = bool(re.search(r"Status:\s*Granted", out))
-    m_alg = re.search(r"Hash Algorithm:\s*([^\s\n]+)", out)
+    idx = out.find("TST info:")
+    if idx < 0:
+        return False, None, "", ""
+    tst = out[idx:]
+    granted = bool(re.search(r"^Status:\s*Granted", out[:idx], flags=re.MULTILINE))
+    m_alg = re.search(r"^\s*Hash Algorithm:\s*([^\s\n]+)", tst, flags=re.MULTILINE)
     hash_alg = m_alg.group(1).strip().lower() if m_alg else ""
-    m_time = re.search(r"Time stamp:\s*([^\n]+)", out)
+    m_time = re.search(r"^\s*Time stamp:\s*([^\n]+)", tst, flags=re.MULTILINE)
     gen_time = _parse_openssl_ts(m_time.group(1)) if m_time else None
 
     msg_hex = ""
-    m_msg = re.search(r"Message data:\s*\n((?:\s+[0-9a-fA-F]{4}\s+-\s+[^\n]+\n?)+)", out)
+    m_msg = re.search(r"Message data:\s*\n((?:\s+[0-9a-fA-F]{4}\s+-\s+[^\n]+\n?)+)", tst)
     if m_msg:
         toks = []
         for line in m_msg.group(1).splitlines():
@@ -239,23 +331,30 @@ def verify_tsr_pinned(
     tsr_path: Path,
     gen_time_utc: dt.datetime | None,
 ) -> tuple[bool, str, str]:
-    """Cryptographically verify a .tsr strictly against the 4 hardcoded trusted root authorities.
+    """Cryptographically verify the CMS-signed TimeStampToken strictly against the 4 hardcoded roots.
 
-    Uses `-attime <genTime>` so historical tokens remain verifiable after signer leaf expiry
-    (e.g. GitHub Nov 2027) while rejecting certs expired at signing time or forged roots.
+    Strips unsigned PKIStatusInfo (`-token_out` / `-token_in`) and uses `-attime <genTime>` so
+    historical tokens remain verifiable after signer leaf expiry while rejecting forged roots.
     Returns `(ok, authority_name, error_msg)`.
     """
+    tok_der = _extract_signed_tst_der(tsr_path)
+    if not tok_der:
+        return False, "", "failed to extract signed TimeStampToken from .tsr"
     last_err = "no pinned TSA root verified this token"
     attime_args = ["-attime", str(int(gen_time_utc.timestamp()))] if gen_time_utc is not None else []
+    openssl = _openssl_bin()
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
+        tok_path = tmp / "token.der"
+        tok_path.write_bytes(tok_der)
         for auth_name, (root_pem, inter_pem) in PINNED_TSA_ROOTS.items():
             ca_path = tmp / f"{auth_name}_ca.pem"
             ca_path.write_text(root_pem, encoding="utf-8")
             cmd = [
-                "openssl", "ts", "-verify",
+                openssl, "ts", "-verify",
                 "-data", str(target_file),
-                "-in", str(tsr_path),
+                "-in", str(tok_path),
+                "-token_in",
                 "-CAfile", str(ca_path),
                 *attime_args,
             ]
@@ -264,8 +363,11 @@ def verify_tsr_pinned(
                 un_path.write_text(inter_pem, encoding="utf-8")
                 cmd.extend(["-untrusted", str(un_path)])
             res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            stderr_lo = (res.stderr or "").lower()
             # Fallback only if an older LibreSSL lacks -attime
-            if res.returncode != 0 and attime_args and "unknown option" in (res.stderr or "").lower():
+            if res.returncode != 0 and attime_args and any(
+                k in stderr_lo for k in ("unknown option", "unrecognized flag", "invalid option")
+            ):
                 cmd_no_at = [c for c in cmd if c not in attime_args]
                 res = subprocess.run(cmd_no_at, capture_output=True, text=True, check=False)
             if res.returncode == 0 and "Verification: OK" in res.stdout:
@@ -285,7 +387,7 @@ def _validate_reveal_payload(
     bid_bytes: bytes,
     cdata: dict[str, object],
     expected_iso: str,
-    tz_local: ZoneInfo,
+    tz_local: dt.tzinfo,
     allowed_locations: set[str],
 ) -> tuple[int, list[str]]:
     """Strictly validate revealed bids.csv schema, timestamps, hubs, finiteness & row count."""
@@ -400,7 +502,7 @@ def verify_ledger_dir(root: Path, as_of_utc: dt.datetime | None = None) -> int:
     if len(raw_gate.split(":")) == 2:
         raw_gate += ":00"
     gate_t = dt.time.fromisoformat(raw_gate)
-    tz_et = ZoneInfo(str(prereg_data.get("market_tz", "America/New_York")))
+    tz_et = _resolve_tz(str(prereg_data.get("market_tz", "America/New_York")))
     expected_iso = str(prereg_data.get("iso", "PJM")).upper()
     allowed_locations = {str(x) for x in prereg_data.get("corridors", []) if "->" not in str(x)}
 
@@ -447,13 +549,27 @@ def verify_ledger_dir(root: Path, as_of_utc: dt.datetime | None = None) -> int:
     if len(prereg_authorities) < 2:
         errors.append(f"prereg_tsa: only {len(prereg_authorities)}/2 distinct pinned trusted TSA authorities ({sorted(prereg_authorities)})")
 
-    # Verify EVERY addendum under addenda/*.md (unstamped .md is rejected!) and extract time-bounded code SHA pins
+    # Verify EVERY addendum under addenda/*.md (unstamped .md or foreign-ledger replay rejected!)
     addenda_dir = root / "addenda"
     if addenda_dir.is_dir():
-        for md_file in sorted(addenda_dir.glob("*.md")):
+        md_files = sorted(addenda_dir.glob("*.md"))
+        # Map each .tsr to its longest matching .md stem to prevent dot-prefix stem collisions (F-M1)
+        stems_desc = sorted((p.stem for p in md_files), key=len, reverse=True)
+        tsrs_by_stem: dict[str, list[Path]] = {p.stem: [] for p in md_files}
+        for tsr_f in sorted(addenda_dir.glob("*.tsr")):
+            for st in stems_desc:
+                if tsr_f.name.startswith(st + "."):
+                    tsrs_by_stem[st].append(tsr_f)
+                    break
+
+        for md_file in md_files:
             md_bytes = md_file.read_bytes()
+            md_text = md_bytes.decode("utf-8", errors="replace")
+            has_h0_binding = h0.lower() in md_text.lower()
+            if not has_h0_binding:
+                errors.append(f"addenda/{md_file.name}: missing Genesis H0 binding ({h0[:16]}...)")
             a_sha = sha256_bytes(md_bytes)
-            a_tsrs = sorted(addenda_dir.glob(f"{md_file.stem}.*.tsr"))
+            a_tsrs = tsrs_by_stem.get(md_file.stem, [])
             if not a_tsrs:
                 errors.append(f"addenda/{md_file.name}: unstamped addendum missing RFC 3161 .tsr proofs")
                 continue
@@ -472,9 +588,8 @@ def verify_ledger_dir(root: Path, as_of_utc: dt.datetime | None = None) -> int:
                 a_times.append(gtime)
             if len(a_authorities) < 2:
                 errors.append(f"addenda/{md_file.name}: only {len(a_authorities)}/2 distinct pinned TSA authorities")
-            else:
+            elif has_h0_binding:
                 eff_time = max(a_times)
-                md_text = md_bytes.decode("utf-8", errors="replace")
                 for pinned_sha in _ADDENDUM_SHA_RE.findall(md_text):
                     ps = pinned_sha.lower()
                     if ps not in authorized_shas or eff_time < authorized_shas[ps]:
@@ -537,19 +652,8 @@ def verify_ledger_dir(root: Path, as_of_utc: dt.datetime | None = None) -> int:
         d_date = op_date - dt.timedelta(days=1)
         gate_utc = dt.datetime.combine(d_date, gate_t, tzinfo=tz_et).astimezone(dt.timezone.utc)
 
-        c_code_sha = cdata.get("code_git_sha")
-        if not _is_clean_sha(c_code_sha):
-            errors.append(f"{op_day}: invalid or dirty code_git_sha '{c_code_sha}'")
-        else:
-            c_sha_lo = str(c_code_sha).lower()
-            if c_sha_lo not in authorized_shas:
-                errors.append(f"{op_day}: code_git_sha '{c_code_sha}' not pinned by prereg.json or any verified addendum")
-            elif authorized_shas[c_sha_lo] >= gate_utc:
-                errors.append(
-                    f"{op_day}: addendum pinning '{c_code_sha}' stamped at {authorized_shas[c_sha_lo].isoformat()} >= gate {gate_utc.isoformat()}"
-                )
-
         valid_authorities: set[str] = set()
+        valid_commit_times: list[dt.datetime] = []
         for tsr in sorted(ddir.glob("commit.*.tsr")):
             granted, gtime, msha, alg = parse_tsr(tsr)
             if not granted or gtime is None or alg != "sha256" or msha != csha:
@@ -561,10 +665,29 @@ def verify_ledger_dir(root: Path, as_of_utc: dt.datetime | None = None) -> int:
                 continue
             if gtime < gate_utc:
                 valid_authorities.add(auth_name)
+                valid_commit_times.append(gtime)
         if len(valid_authorities) < 2:
             errors.append(
                 f"{op_day}: only {len(valid_authorities)}/2 distinct pinned valid pre-gate RFC 3161 authorities ({sorted(valid_authorities)})"
             )
+
+        c_code_sha = cdata.get("code_git_sha")
+        if not _is_clean_sha(c_code_sha):
+            errors.append(f"{op_day}: invalid or dirty code_git_sha '{c_code_sha}'")
+        else:
+            c_sha_lo = str(c_code_sha).lower()
+            if c_sha_lo not in authorized_shas:
+                errors.append(f"{op_day}: code_git_sha '{c_code_sha}' not pinned by prereg.json or any verified addendum")
+            else:
+                auth_t = authorized_shas[c_sha_lo]
+                if auth_t >= gate_utc:
+                    errors.append(
+                        f"{op_day}: addendum pinning '{c_code_sha}' stamped at {auth_t.isoformat()} >= gate {gate_utc.isoformat()}"
+                    )
+                elif valid_commit_times and auth_t > min(valid_commit_times):
+                    errors.append(
+                        f"{op_day}: addendum pinning '{c_code_sha}' stamped at {auth_t.isoformat()} after commit TSA {min(valid_commit_times).isoformat()}"
+                    )
 
         rdir = root / "reveals" / op_day
         has_bids = (rdir / "bids.csv").is_file()
@@ -599,9 +722,14 @@ def verify_ledger_dir(root: Path, as_of_utc: dt.datetime | None = None) -> int:
                 if cdata.get("is_no_trade") is not None and (n_orders == 0) != bool(cdata["is_no_trade"]):
                     errors.append(f"{op_day}: revealed is_no_trade mismatch")
 
-    # Sanity-check settled daily_pnl.csv if published (#6)
+    # Strict validation of settled daily_pnl.csv if published (F-H4)
     pnl_csv = root / "daily_pnl.csv"
     if pnl_csv.is_file() and pnl_csv.stat().st_size > 0:
+        _NON_NUMERIC_COLS = {
+            "op_day", "status", "is_no_trade", "fmm_sha256", "price_sha256",
+            "reason", "notes", "note", "settle_code_git_sha",
+        }
+        settled_days: set[str] = set()
         try:
             with pnl_csv.open("r", encoding="utf-8", newline="") as fh:
                 reader = csv.DictReader(fh)
@@ -611,6 +739,9 @@ def verify_ledger_dir(root: Path, as_of_utc: dt.datetime | None = None) -> int:
                 else:
                     prev_day = ""
                     for r_idx, row in enumerate(reader, start=1):
+                        if None in row or any(v is None for v in row.values()):
+                            errors.append(f"daily_pnl.csv row {r_idx}: malformed column count")
+                            break
                         d_s = str(row.get("op_day", "")).strip()
                         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", d_s):
                             errors.append(f"daily_pnl.csv row {r_idx}: invalid op_day '{d_s}'")
@@ -619,14 +750,46 @@ def verify_ledger_dir(root: Path, as_of_utc: dt.datetime | None = None) -> int:
                             errors.append(f"daily_pnl.csv row {r_idx}: non-ascending/duplicate op_day '{d_s}' <= '{prev_day}'")
                             break
                         prev_day = d_s
+                        settled_days.add(d_s)
                         d_o = dt.date.fromisoformat(d_s)
                         if w_start is not None and w_end is not None and not (w_start <= d_o <= w_end):
                             errors.append(f"daily_pnl.csv row {r_idx}: op_day '{d_s}' outside window [{w_start}..{w_end}]")
-                        status = str(row.get("status", "")).upper()
-                        if status == "ACTIVE" and d_s not in revealed_days:
-                            errors.append(f"daily_pnl.csv row {r_idx}: ACTIVE settled day '{d_s}' has no verified reveal")
-                        if "fmm_sha256" in row and row["fmm_sha256"] and not re.fullmatch(r"[0-9a-fA-F]{64}", str(row["fmm_sha256"]).strip()):
-                            errors.append(f"daily_pnl.csv row {r_idx}: malformed fmm_sha256")
+                        status = str(row.get("status", "")).strip().upper()
+                        if "status" in fields and status == "UNSCORED":
+                            for col, raw_v in row.items():
+                                if col in _NON_NUMERIC_COLS or col.startswith("cum_") or col.endswith(("_day_oracle_$", "_end_soc")):
+                                    continue
+                                try:
+                                    if abs(float(raw_v)) > 1e-9:
+                                        errors.append(f"daily_pnl.csv row {r_idx}: UNSCORED day '{d_s}' has non-zero {col}={raw_v}")
+                                        break
+                                except ValueError:
+                                    pass
+                        elif d_s not in revealed_days:
+                            errors.append(f"daily_pnl.csv row {r_idx}: settled day '{d_s}' has no verified reveal")
+                        if "is_no_trade" in fields and str(row.get("is_no_trade", "")).strip().lower() not in ("true", "false"):
+                            errors.append(f"daily_pnl.csv row {r_idx}: invalid boolean is_no_trade '{row.get('is_no_trade')}'")
+                        for h_col in ("fmm_sha256", "price_sha256"):
+                            if h_col in fields:
+                                h_val = str(row.get(h_col, "")).strip()
+                                if not re.fullmatch(r"[0-9a-fA-F]{64}", h_val):
+                                    errors.append(f"daily_pnl.csv row {r_idx}: missing or malformed {h_col}")
+                        for col, raw_v in row.items():
+                            if col in _NON_NUMERIC_COLS:
+                                continue
+                            try:
+                                fv = float(raw_v)
+                            except ValueError:
+                                errors.append(f"daily_pnl.csv row {r_idx}: non-numeric {col}='{raw_v}'")
+                                break
+                            if not math.isfinite(fv):
+                                errors.append(f"daily_pnl.csv row {r_idx}: non-finite {col}='{raw_v}'")
+                                break
+                    for r_day in sorted(revealed_days):
+                        if dt.date.fromisoformat(r_day) <= today_local - dt.timedelta(days=2) and r_day not in settled_days:
+                            errors.append(
+                                f"daily_pnl.csv: missing settled row for revealed day '{r_day}' (op_day <= {today_local - dt.timedelta(days=2)})"
+                            )
         except Exception as exc:
             errors.append(f"daily_pnl.csv: failed to parse ({exc})")
 

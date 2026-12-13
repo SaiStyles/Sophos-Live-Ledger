@@ -1,0 +1,14 @@
+# Addendum 002 — CMS-Only RFC 3161 Verification, Asymmetric MTM & OASIS/Settle Hardening
+
+- **Issued prior to Day-3 Gate Closure:** `2026-12-13` (< `22:45:00 America/Los_Angeles` for Operating Day `2026-12-14`)
+- **Immutable Genesis Reference (`caiso/prereg.json` `H0`):** `81e750d9c94f789f27222205aaf65cb7dda9568970cf83d77e2174741e54a7ec`
+- **Previous Pinned Running Code SHA (Addendum 001, tag `caiso-live-v2`):** `df9844c698a68c4f15f394503919ccec608d25a8`
+- **New Running Code SHA (`Sophos-caiso-live`, tag `caiso-live-v3`):** `f43098aaead77d7a9cd3f49c6e8d65035804065e`
+
+## Zero Alpha / Strategy Change Declaration
+This operational addendum introduces **ZERO changes** to the CAISO 4h physical BESS strategy, Zero-ML Hourly Cycle-Cap Analytical SDP recursion, `100 MW / 400 MWh` LFP asset spec (`86%` RTE, `5–95%` SoC, `$15/MWh` discharge wear, `1.5 cyc/day` cap), `T-75m` lock-time SoC rule, or `TH_SP15_GEN-APND` / `TH_NP15_GEN-APND` universe. Every commit already stamped under `cf55aec` (`2026-12-12`, `2026-12-13`) remains untouched.
+
+## Exact Operational & Verifier Fixes (`df9844c` -> `f43098a`)
+1. **CMS-Only RFC 3161 Token Verification & Addendum/PnL Guards (`audit.py`, `verify.py`):** Eliminated unsigned `PKIStatusInfo.statusString` newline-injection vectors via `-token_out` / `-token_in` verification strictly against the 4 pinned public roots, enforced `H0` binding & bullet-anchored SHA extraction on addenda, added pure-Python US-DST Windows fallback & macOS Homebrew OpenSSL 3 preference, and tightened `daily_pnl.csv` checks (mandatory reveal, mandatory 64-hex `fmm_sha256`, finite numerics, post-`D+2` settled completeness).
+2. **Asymmetric Physical Inventory MTM Formula (`caiso_runner.py`):** Updated terminal SoC `inv_mtm_$` to deduct `$15/MWh` discharge wear on surplus (`delta_e * eta_d * max(0, mean_FMM - wear)`) and divide by `eta_c` on deficit (`(delta_e / eta_c) * mean_FMM`), preserving the `MTM-Adj PnL <= MILP Oracle` invariant on both charge-only and discharge-only windows.
+3. **OASIS Retry, Fallback Budget, Floor Clearing & Settle Pathspec (`caiso.py`, `caiso_bess.py`, `bess_sdp.py`, `market.py`, `daily_caiso_settle.sh`, systemd units):** Wrapped `zipfile.ZipFile` in retry handling for `BadZipFile`, expanded XML-in-`.csv` inspection to 4096 bytes with strict `<err_code>1001</` regex (preventing date strings like `20261001` from masquerading as `NO_DATA`), passed `price_floor=market.price_floor` (`-$150/MWh`) at all remaining `OfferCurve.clear()` sites, anchored `T-75m` cutoff to `hour_key - lead`, bounded OASIS retry/timeout (`timeout=15s, max_retries=2`) under `--fallback-no-trade`, raised `TimeoutStartSec=600`, added `AccuracySec=5s` on `sophos-caiso-commit.timer`, and guarded `daily_caiso_settle.sh` `git commit` pathspecs when `daily_pnl.csv` does not yet exist.

@@ -8,6 +8,7 @@ Append-only, zero-trust pre-gate commitment ledger for **Sophos** quantitative p
 - **Genesis Hash `H0` (`caiso/prereg.json` SHA-256):** `81e750d9c94f789f27222205aaf65cb7dda9568970cf83d77e2174741e54a7ec`
 - **Day-0 Pinned Code Commit (`caiso-live-v1`):** `cf55aecdbdcf6a94a3389ceee9d31555f014a929`
 - **Operational Addendum 001 (4× TSA stamped before Day-3 gate, zero model change):** [caiso/addenda/001-ops-and-verifier-hardening.md](caiso/addenda/001-ops-and-verifier-hardening.md) — pins `caiso-live-v2` (`df9844c698a68c4f15f394503919ccec608d25a8`), adds OASIS XML-in-CSV retry, cross-day policy overwrite rejection, MTM-adjusted capture %, window-end clamp, and hardcoded TSA root pinning.
+- **Operational Addendum 002 (4× TSA stamped before Day-3 gate, zero model change):** [caiso/addenda/002-final-audit-polish.md](caiso/addenda/002-final-audit-polish.md) — pins `caiso-live-v3` (`f43098aaead77d7a9cd3f49c6e8d65035804065e`), adds CMS-only RFC 3161 verification, asymmetric inventory MTM (`<= 100%` Oracle invariant), strict OASIS `<ERR_CODE>1001` & `BadZipFile` retries, fallback HTTP budget, `-$150/MWh` floor clearing, and safe settle git pathspecs.
 
 ## Active Live Book 2 — NYISO Hedged Virtual Spreads (`nyiso/`)
 - **Strategy:** Sophos v4 Pure-MIS NYISO Hedged Virtual Spreads + Empirical Shift-Factors (`R^2 = 0.9847`, 60-day half-life, `40 MW/zone` net cap, 8 corridors across NYISO's directly biddable 11 Load Zones).
@@ -16,6 +17,7 @@ Append-only, zero-trust pre-gate commitment ledger for **Sophos** quantitative p
 - **Day-0 Pinned Code Commit:** `c5c95d5afa0b096bf51a5fbd1b97b61e581b148f`
 - **Pre-Day-1 Addendum 001 (4× TSA stamped before Day-1 gate):** [nyiso/addenda/001-preflight-code-pin.md](nyiso/addenda/001-preflight-code-pin.md) — pins `278e8cc4713f3f4300dd92448036712aa4ceee76`, DST fixes, and `max_bid_spread` schema clarification.
 - **Operational Addendum 002 (4× TSA stamped before Day-3 gate, zero model change):** [nyiso/addenda/002-ops-and-verifier-hardening.md](nyiso/addenda/002-ops-and-verifier-hardening.md) — pins `87e011c7924fb3f315399c9db943ae73986398c0`, adds pre-gate `NO_TRADE` fallback, reveals-before-settle ordering, atomic/completeness-checked caches, and hardcoded TSA root pinning.
+- **Operational Addendum 003 (4× TSA stamped before Day-3 gate, zero model change):** [nyiso/addenda/003-final-audit-polish.md](nyiso/addenda/003-final-audit-polish.md) — pins `f6eddbd06cef9387b5ef1b088978339ca3dd547a`, adds CMS-only RFC 3161 verification, `H0`-bound addendum & strict `daily_pnl.csv` checks, NYISO settlement leaf-hash/window verification, fallback HTTP budget, and safe settle git pathspecs.
 
 ## Zero-Dependency Independent Verification
 Anyone on Linux, macOS, or Windows can verify all active ledgers (Genesis `H0`, unbroken hash chain, hardcoded public TSA root chains with `-attime` verification, time-bounded code-SHA pinning, calendar completeness, and strict reveal schemas) with standard Python 3 + OpenSSL — **zero external packages, zero trust in ledger-shipped `.pem` files**:
