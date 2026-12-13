@@ -1,15 +1,25 @@
 #!/usr/bin/env python3
 """Zero-dependency standalone verifier for the Sophos Live Pre-Committed Ledger.
 
+Verifies Genesis H0, hash-chain continuity, pre-gate RFC 3161 timestamps against
+HARDCODED authentic public TSA root CAs (DigiCert, Sectigo, GitHub, Sigstore —
+never loading untrusted roots from the ledger tree and independent of OS CA paths),
+code-SHA pinning across prereg + TSA-stamped addenda, anti-cherry-picking calendar
+completeness, strict per-day reveal payload schemas, and settled daily_pnl.csv bounds.
+
 Run with standard Python 3 + OpenSSL (no external packages required):
-    python3 verify.py nyiso
-    python3 verify.py
+    python3 verify.py          # verifies all active live ledgers (nyiso, caiso)
+    python3 verify.py nyiso    # verifies NYISO Virtuals ledger
+    python3 verify.py caiso    # verifies CAISO 4h BESS ledger
+    python3 verify.py pjm      # inspects legacy aborted pre-Day-1 PJM prereg
 """
 from __future__ import annotations
 
+import csv
 import datetime as dt
 import hashlib
 import json
+import math
 import re
 import subprocess
 import sys
@@ -20,6 +30,145 @@ from zoneinfo import ZoneInfo
 _OPENSSL_MONTHS: dict[str, int] = {
     "Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6,
     "Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12,
+}
+
+CAISO_POLICY_HEADER = "operating_day,hour_utc,location,dam_spp,term_val,mu_cyc,n_soc_bins,nu_next"
+UTC_ORDER_HEADER = "operating_day,hour,source,sink,mw,max_bid_spread,tag"
+_ADDENDUM_SHA_RE = re.compile(
+    r"(?:Running Code SHA|Pinned Code Commit)[^\n]*`([0-9a-fA-F]{40})`",
+    flags=re.IGNORECASE,
+)
+
+# Hardcoded authentic public TSA trust anchors: authority -> (root_ca_pem, untrusted_intermediate_pem).
+# Fingerprints (SHA-256) independently cross-checkable against Mozilla NSS / GitHub / Sigstore:
+#   digicert : DigiCert Trusted Root G4         55:2F:7B:DC:F1:A7:AF:9E:6C:E6:72:01:7F:4F:12:AB:F7:72:40:C7:8E:76:1A:C2:03:D1:D9:D2:0A:C8:99:88
+#   sectigo  : USERTrust RSA Certification Auth E7:93:C9:B0:2F:D8:AA:13:E2:1C:31:22:8A:CC:B0:81:19:64:3B:74:9C:89:89:64:B1:74:6D:46:C3:D4:CB:D2
+#   github   : GitHub Internal Services Root    DC:64:D3:AF:9F:D4:6D:D8:40:48:69:35:C9:03:98:6D:06:ED:D3:57:88:76:96:96:D2:F1:45:D3:8B:7F:78:87
+#   sigstore : sigstore-tsa-selfsigned          2A:CA:8F:EA:5D:3C:E4:8B:01:CC:77:07:62:93:C2:80:E6:C2:3F:FE:44:03:47:57:EE:78:33:CA:9F:45:D6:33
+# Auto-extracted authentic public TSA root PEMs (verified via openssl x509)
+PINNED_TSA_ROOTS: dict[str, tuple[str, str]] = {
+    "digicert": (
+        """-----BEGIN CERTIFICATE-----
+MIIFkDCCA3igAwIBAgIQBZsbV56OITLiOQe9p3d1XDANBgkqhkiG9w0BAQwFADBi
+MQswCQYDVQQGEwJVUzEVMBMGA1UEChMMRGlnaUNlcnQgSW5jMRkwFwYDVQQLExB3
+d3cuZGlnaWNlcnQuY29tMSEwHwYDVQQDExhEaWdpQ2VydCBUcnVzdGVkIFJvb3Qg
+RzQwHhcNMTMwODAxMTIwMDAwWhcNMzgwMTE1MTIwMDAwWjBiMQswCQYDVQQGEwJV
+UzEVMBMGA1UEChMMRGlnaUNlcnQgSW5jMRkwFwYDVQQLExB3d3cuZGlnaWNlcnQu
+Y29tMSEwHwYDVQQDExhEaWdpQ2VydCBUcnVzdGVkIFJvb3QgRzQwggIiMA0GCSqG
+SIb3DQEBAQUAA4ICDwAwggIKAoICAQC/5pBzaN675F1KPDAiMGkz7MKnJS7JIT3y
+ithZwuEppz1Yq3aaza57G4QNxDAf8xukOBbrVsaXbR2rsnnyyhHS5F/WBTxSD1If
+xp4VpX6+n6lXFllVcq9ok3DCsrp1mWpzMpTREEQQLt+C8weE5nQ7bXHiLQwb7iDV
+ySAdYyktzuxeTsiT+CFhmzTrBcZe7FsavOvJz82sNEBfsXpm7nfISKhmV1efVFiO
+DCu3T6cw2Vbuyntd463JT17lNecxy9qTXtyOj4DatpGYQJB5w3jHtrHEtWoYOAMQ
+jdjUN6QuBX2I9YI+EJFwq1WCQTLX2wRzKm6RAXwhTNS8rhsDdV14Ztk6MUSaM0C/
+CNdaSaTC5qmgZ92kJ7yhTzm1EVgX9yRcRo9k98FpiHaYdj1ZXUJ2h4mXaXpI8OCi
+EhtmmnTK3kse5w5jrubU75KSOp493ADkRSWJtppEGSt+wJS00mFt6zPZxd9LBADM
+fRyVw4/3IbKyEbe7f/LVjHAsQWCqsWMYRJUadmJ+9oCw++hkpjPRiQfhvbfmQ6QY
+uKZ3AeEPlAwhHbJUKSWJbOUOUlFHdL4mrLZBdd56rF+NP8m800ERElvlEFDrMcXK
+chYiCd98THU/Y+whX8QgUWtvsauGi0/C1kVfnSD8oR7FwI+isX4KJpn15GkvmB0t
+9dmpsh3lGwIDAQABo0IwQDAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIB
+hjAdBgNVHQ4EFgQU7NfjgtJxXWRM3y5nP+e6mK4cD08wDQYJKoZIhvcNAQEMBQAD
+ggIBALth2X2pbL4XxJEbw6GiAI3jZGgPVs93rnD5/ZpKmbnJeFwMDF/k5hQpVgs2
+SV1EY+CtnJYYZhsjDT156W1r1lT40jzBQ0CuHVD1UvyQO7uYmWlrx8GnqGikJ9yd
++SeuMIW59mdNOj6PWTkiU0TryF0Dyu1Qen1iIQqAyHNm0aAFYF/opbSnr6j3bTWc
+fFqK1qI4mfN4i/RN0iAL3gTujJtHgXINwBQy7zBZLq7gcfJW5GqXb5JQbZaNaHqa
+sjYUegbyJLkJEVDXCLG4iXqEI2FCKeWjzaIgQdfRnGTZ6iahixTXTBmyUEFxPT9N
+cCOGDErcgdLMMpSEDQgJlxxPwO5rIHQw0uA5NBCFIRUBCOhVMt5xSdkoF1BN5r5N
+0XWs0Mr7QbhDparTwwVETyw2m+L64kW4I1NsBm9nVX9GtUw/bihaeSbSpKhil9Ie
+4u1Ki7wb/UdKDd9nZn6yW0HQO+T0O/QEY+nvwlQAUaCKKsnOeMzV6ocEGLPOr0mI
+r/OSmbaz5mEP0oUA51Aa5BuVnRmhuZyxm7EAHu/QD09CbMkKvO5D+jpxpchNJqU1
+/YldvIViHTLSoCtU7ZpXwdv6EM8Zt4tKG48BtieVU+i2iW1bvGjUI+iLUaJW+fCm
+gKDWHrO8Dw9TdSmq6hN35N6MgSGtBxBHEa2HPQfRdbzP82Z+
+-----END CERTIFICATE-----
+""",
+        """""",
+    ),
+    "sectigo": (
+        """-----BEGIN CERTIFICATE-----
+MIIF3jCCA8agAwIBAgIQAf1tMPyjylGoG7xkDjUDLTANBgkqhkiG9w0BAQwFADCB
+iDELMAkGA1UEBhMCVVMxEzARBgNVBAgTCk5ldyBKZXJzZXkxFDASBgNVBAcTC0pl
+cnNleSBDaXR5MR4wHAYDVQQKExVUaGUgVVNFUlRSVVNUIE5ldHdvcmsxLjAsBgNV
+BAMTJVVTRVJUcnVzdCBSU0EgQ2VydGlmaWNhdGlvbiBBdXRob3JpdHkwHhcNMTAw
+MjAxMDAwMDAwWhcNMzgwMTE4MjM1OTU5WjCBiDELMAkGA1UEBhMCVVMxEzARBgNV
+BAgTCk5ldyBKZXJzZXkxFDASBgNVBAcTC0plcnNleSBDaXR5MR4wHAYDVQQKExVU
+aGUgVVNFUlRSVVNUIE5ldHdvcmsxLjAsBgNVBAMTJVVTRVJUcnVzdCBSU0EgQ2Vy
+dGlmaWNhdGlvbiBBdXRob3JpdHkwggIiMA0GCSqGSIb3DQEBAQUAA4ICDwAwggIK
+AoICAQCAEmUXNg7D2wiz0KxXDXbtzSfTTK1Qg2HiqiBNCS1kCdzOiZ/MPans9s/B
+3PHTsdZ7NygRK0faOca8Ohm0X6a9fZ2jY0K2dvKpOyuR+OJv0OwWIJAJPuLodMkY
+tJHUYmTbf6MG8YgYapAiPLz+E/CHFHv25B+O1ORRxhFnRghRy4YUVD+8M/5+bJz/
+Fp0YvVGONaanZshyZ9shZrHUm3gDwFA66Mzw3LyeTP6vBZY1H1dat//O+T23LLb2
+VN3I5xI6Ta5MirdcmrS3ID3KfyI0rn47aGYBROcBTkZTmzNg95S+UzeQc0PzMsNT
+79uq/nROacdrjGCT3sTHDN/hMq7MkztReJVni+49Vv4M0GkPGw/zJSZrM233bkf6
+c0Plfg6lZrEpfDKEY1WJxA3Bk1QwGROs0303p+tdOmw1XNtB1xLaqUkL39iAigmT
+Yo61Zs8liM2EuLE/pDkP2QKe6xJMlXzzawWpXhaDzLhn4ugTncxbgtNMs+1b/97l
+c6wjOy0AvzVVdAlJ2ElYGn+SNuZRkg7zJn0cTRe8yexDJtC/QV9AqURE9JnnV4ee
+UB9XVKg+/XRjL7FQZQnmWEIuQxpMtPAlR1n6BB6T1CZGSlCBst6+eLf8ZxXhyVeE
+Hg9j1uliutZfVS7qXMYoCAQlObgOK6nyTJccBz8NUvXt7y+CDwIDAQABo0IwQDAd
+BgNVHQ4EFgQUU3m/WqorSs9UgOHYm8Cd8rIDZsswDgYDVR0PAQH/BAQDAgEGMA8G
+A1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQEMBQADggIBAFzUfA3P9wF9QZllDHPF
+Up/L+M+ZBn8b2kMVn54CVVeWFPFSPCeHlCjtHzoBN6J2/FNQwISbxmtOuowhT6KO
+VWKR82kV2LyI48SqC/3vqOlLVSoGIG1VeCkZ7l8wXEskEVX/JJpuXior7gtNn3/3
+ATiUFJVDBwn7YKnuHKsSjKCaXqeYalltiz8I+8jRRa8YFWSQEg9zKC7F4iRO/Fjs
+8PRF/iKz6y+O0tlFYQXBl2+odnKPi4w2r78NBc5xjeambx9spnFixdjQg3IM8WcR
+iQycE0xyNN+81XHfqnHd4blsjDwSXWXavVcStkNr/+XeTWYRUc+ZruwXtuhxkYze
+Sf7dNXGiFSeUHM9h4ya7b6NnJSFd5t0dCy5oGzuCr+yDZ4XUmFF0sbmZgIn/f3gZ
+XHlKYC6SQK5MNyosycdiyA5d9zZbyuAlJQG03RoHnHcAP9Dc1ew91Pq7P8yF1m9/
+qS3fuQL39ZeatTXaw2ewh0qpKJ4jjv9cJ2vhsE/zB+4ALtRZh8tSQZXq9EfX7mRB
+VXyNWQKV3WKdwrnuWih0hKWbt5DHDAff9Yk2dDLWKMGwsAvgnEzDHNb842m1R0aB
+L6KCq9NjRHDEjf8tM7qtj3u1cIiuPhnPQCjY/MiQu12ZIvVS5ljFH4gxQ+6IHdfG
+jjxDah2nGN59PRbxYvnKkKj9
+-----END CERTIFICATE-----
+""",
+        """""",
+    ),
+    "github": (
+        """-----BEGIN CERTIFICATE-----
+MIIB9TCCAXqgAwIBAgIUNFryA06EHDIcd5EIbe8swbl9OY4wCgYIKoZIzj0EAwMw
+ODEVMBMGA1UEChMMR2l0SHViLCBJbmMuMR8wHQYDVQQDExZJbnRlcm5hbCBTZXJ2
+aWNlcyBSb290MB4XDTIzMDgwNzEyMDAwMFoXDTMzMDgwNDEyMDAwMFowODEVMBMG
+A1UEChMMR2l0SHViLCBJbmMuMR8wHQYDVQQDExZJbnRlcm5hbCBTZXJ2aWNlcyBS
+b290MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEXYaXx4H0oNuVP/2cfydA3oaafvvk
+kkgb5hbL8/j/BO25S7uTmDOCA5e4QLLWCKFuc+xp2j14tCH4WmHzMUDvf2tXtInV
+liY5wZgQMM9L6klo/IwA9x4omdcjnT+kKJAjo0UwQzAOBgNVHQ8BAf8EBAMCAQYw
+EgYDVR0TAQH/BAgwBgEB/wIBAjAdBgNVHQ4EFgQUfFJ5/6rhfHEZPnXAhrQLhGkJ
+JMwwCgYIKoZIzj0EAwMDaQAwZgIxAPzXsV+eokrqOHSQZH/XhhHE1slOscKy3DQp
+YpYJ1AWmJ2lJu/XOmubBX5s7apllUwIxALw2Ts8CDACiK42UymC8fk6sbNfoXUAW
+qdyKTVt2Lst+wNdkRniGvx7jT65BKTkcsQ==
+-----END CERTIFICATE-----
+""",
+        """-----BEGIN CERTIFICATE-----
+MIICIzCCAaqgAwIBAgIUV6RuWoIW3oAxXsBlhlJT+q2m99swCgYIKoZIzj0EAwMw
+ODEVMBMGA1UEChMMR2l0SHViLCBJbmMuMR8wHQYDVQQDExZJbnRlcm5hbCBTZXJ2
+aWNlcyBSb290MB4XDTI2MTExOTAwMDAwMFoXDTMxMTExODAwMDAwMFowMjEVMBMG
+A1UEChMMR2l0SHViLCBJbmMuMRkwFwYDVQQDExBUU0EgaW50ZXJtZWRpYXRlMHYw
+EAYHKoZIzj0CAQYFK4EEACIDYgAEB0lamfbH/7Hw062FpWjMAR6/I4AsIlJxx/fW
+ioM5bbAfAfun73LPtK3/w4mCzpsxLQ+npl1Njo5lM/gCcaO6+JGYamvqBkOCMo0/
+YDcNwp79BqNwaUAxR8rHnsH5upL9o3sweTAOBgNVHQ8BAf8EBAMCAQYwEwYDVR0l
+BAwwCgYIKwYBBQUHAwgwEgYDVR0TAQH/BAgwBgEB/wIBADAdBgNVHQ4EFgQUWdyM
+J00qvj59aXPqWD28zZBPfDIwHwYDVR0jBBgwFoAUfFJ5/6rhfHEZPnXAhrQLhGkJ
+JMwwCgYIKoZIzj0EAwMDZwAwZAIweD4Pxw+E1NHAjoUxOShyzbTY9UjfrnCJW/DC
+e251JCIevgvecaXR84Z4BIcSFKWXAjAYXg/aaiygFUCxl2g32b3KIwIcDXfawsVu
+z+99UoqAw627Doa/3BsGXcsnYkRPuNc=
+-----END CERTIFICATE-----
+""",
+    ),
+    "sigstore": (
+        """-----BEGIN CERTIFICATE-----
+MIIB9zCCAXygAwIBAgIUV7f0GLDOoEzIh8LXSW80OJiUp14wCgYIKoZIzj0EAwMw
+OTEVMBMGA1UEChMMc2lnc3RvcmUuZGV2MSAwHgYDVQQDExdzaWdzdG9yZS10c2Et
+c2VsZnNpZ25lZDAeFw0yNTA0MDgwNjU5NDNaFw0zNTA0MDYwNjU5NDNaMDkxFTAT
+BgNVBAoTDHNpZ3N0b3JlLmRldjEgMB4GA1UEAxMXc2lnc3RvcmUtdHNhLXNlbGZz
+aWduZWQwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAAQUQNtfRT/ou3YATa6wB/kKTe70
+cfJwyRIBovMnt8RcJph/COE82uyS6FmppLLL1VBPGcPfpQPYJNXzWwi8icwhKQ6W
+/Qe2h3oebBb2FHpwNJDqo+TMaC/tdfkv/ElJB72jRTBDMA4GA1UdDwEB/wQEAwIB
+BjASBgNVHRMBAf8ECDAGAQH/AgEAMB0GA1UdDgQWBBSY7AHvf7tR/9SVHm+KiJhT
+B4nOvzAKBggqhkjOPQQDAwNpADBmAjEAwGEGrfGZR1cen1R8/DTVMI943LssZmJR
+tDp/i7SfGHmGRP6gRbuj9vOK3b67Z0QQAjEAuT2H673LQEaHTcyQSZrkp4mX7Wwk
+mF+sVbkYY5mXN+RMH13KUEHHOqASaemYWK/E
+-----END CERTIFICATE-----
+""",
+        """""",
+    ),
 }
 
 
@@ -57,60 +206,7 @@ def _parse_openssl_ts(raw_t: str) -> dt.datetime | None:
         return None
 
 
-def _collect_ca_files(root: Path) -> list[Path]:
-    ca_files: list[Path] = []
-    sys_ca = Path("/etc/ssl/certs/ca-certificates.crt")
-    if sys_ca.is_file():
-        ca_files.append(sys_ca)
-    seen: set[Path] = set()
-    for d in (root / "tsa_roots", root.parent / "tsa_roots"):
-        if d.is_dir():
-            for p in sorted(d.glob("*.pem")):
-                rp = p.resolve()
-                if rp not in seen:
-                    seen.add(rp)
-                    ca_files.append(rp)
-    return ca_files
-
-
-def verify_tsr_crypto(target_file: Path, tsr_path: Path, ca_files: list[Path]) -> tuple[bool, str]:
-    if not ca_files:
-        return False, "no CA bundle or pinned tsa_roots/*.pem found"
-    with tempfile.NamedTemporaryFile(mode="wb", suffix=".pem", delete=False) as tf:
-        bundle_path = Path(tf.name)
-        for cf in ca_files:
-            data = cf.read_bytes()
-            tf.write(data)
-            if not data.endswith(b"\n"):
-                tf.write(b"\n")
-    try:
-        res = subprocess.run(
-            ["openssl", "ts", "-verify", "-data", str(target_file), "-in", str(tsr_path), "-CAfile", str(bundle_path)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        ok = res.returncode == 0 and "Verification: OK" in res.stdout
-        return ok, "" if ok else (res.stderr.strip() or res.stdout.strip() or "openssl ts -verify failed")
-    finally:
-        bundle_path.unlink(missing_ok=True)
-
-
-def _extract_signer_fp(tsr_path: Path) -> str:
-    r1 = subprocess.run(["openssl", "ts", "-reply", "-in", str(tsr_path), "-token_out"], capture_output=True, check=False)
-    if r1.returncode != 0 or not r1.stdout:
-        return ""
-    r2 = subprocess.run(["openssl", "pkcs7", "-inform", "DER", "-print_certs"], input=r1.stdout, capture_output=True, check=False)
-    if r2.returncode != 0 or not r2.stdout:
-        return ""
-    r3 = subprocess.run(["openssl", "x509", "-noout", "-fingerprint", "-sha256"], input=r2.stdout, capture_output=True, check=False)
-    if r3.returncode != 0:
-        return ""
-    m = re.search(r"Fingerprint=([0-9A-Fa-f:]+)", r3.stdout.decode("utf-8", errors="ignore"))
-    return m.group(1).lower() if m else ""
-
-
-def parse_tsr(tsr_path: Path) -> tuple[bool, dt.datetime | None, str, str, str]:
+def parse_tsr(tsr_path: Path) -> tuple[bool, dt.datetime | None, str, str]:
     res = subprocess.run(
         ["openssl", "ts", "-reply", "-in", str(tsr_path), "-text"],
         capture_output=True,
@@ -118,7 +214,7 @@ def parse_tsr(tsr_path: Path) -> tuple[bool, dt.datetime | None, str, str, str]:
         check=False,
     )
     if res.returncode != 0:
-        return False, None, "", "", ""
+        return False, None, "", ""
     out = res.stdout
     granted = bool(re.search(r"Status:\s*Granted", out))
     m_alg = re.search(r"Hash Algorithm:\s*([^\s\n]+)", out)
@@ -135,13 +231,160 @@ def parse_tsr(tsr_path: Path) -> tuple[bool, dt.datetime | None, str, str, str]:
             if ml:
                 toks.extend(re.findall(r"[0-9a-fA-F]{2}", ml.group(1)))
         msg_hex = "".join(toks).lower()
-    signer_fp = _extract_signer_fp(tsr_path)
-    return granted, gen_time, msg_hex, hash_alg, signer_fp
+    return granted, gen_time, msg_hex, hash_alg
 
 
-def main() -> int:
-    base = Path(__file__).resolve().parent
-    root = (base / sys.argv[1]).resolve() if len(sys.argv) > 1 else base
+def verify_tsr_pinned(
+    target_file: Path,
+    tsr_path: Path,
+    gen_time_utc: dt.datetime | None,
+) -> tuple[bool, str, str]:
+    """Cryptographically verify a .tsr strictly against the 4 hardcoded trusted root authorities.
+
+    Uses `-attime <genTime>` so historical tokens remain verifiable after signer leaf expiry
+    (e.g. GitHub Nov 2027) while rejecting certs expired at signing time or forged roots.
+    Returns `(ok, authority_name, error_msg)`.
+    """
+    last_err = "no pinned TSA root verified this token"
+    attime_args = ["-attime", str(int(gen_time_utc.timestamp()))] if gen_time_utc is not None else []
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        for auth_name, (root_pem, inter_pem) in PINNED_TSA_ROOTS.items():
+            ca_path = tmp / f"{auth_name}_ca.pem"
+            ca_path.write_text(root_pem, encoding="utf-8")
+            cmd = [
+                "openssl", "ts", "-verify",
+                "-data", str(target_file),
+                "-in", str(tsr_path),
+                "-CAfile", str(ca_path),
+                *attime_args,
+            ]
+            if inter_pem.strip():
+                un_path = tmp / f"{auth_name}_inter.pem"
+                un_path.write_text(inter_pem, encoding="utf-8")
+                cmd.extend(["-untrusted", str(un_path)])
+            res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            # Fallback only if an older LibreSSL lacks -attime
+            if res.returncode != 0 and attime_args and "unknown option" in (res.stderr or "").lower():
+                cmd_no_at = [c for c in cmd if c not in attime_args]
+                res = subprocess.run(cmd_no_at, capture_output=True, text=True, check=False)
+            if res.returncode == 0 and "Verification: OK" in res.stdout:
+                return True, auth_name, ""
+            err_txt = (res.stderr or res.stdout or "").strip()
+            if err_txt:
+                last_err = err_txt.splitlines()[-1]
+    return False, "", last_err
+
+
+def _is_clean_sha(sha: object) -> bool:
+    return isinstance(sha, str) and bool(re.fullmatch(r"[0-9a-fA-F]{40}", sha))
+
+
+def _validate_reveal_payload(
+    op_day: str,
+    bid_bytes: bytes,
+    cdata: dict[str, object],
+    expected_iso: str,
+    tz_local: ZoneInfo,
+    allowed_locations: set[str],
+) -> tuple[int, list[str]]:
+    """Strictly validate revealed bids.csv schema, timestamps, hubs, finiteness & row count."""
+    errs: list[str] = []
+    text = bid_bytes.decode("utf-8", errors="replace").strip()
+    non_empty = [ln for ln in text.splitlines() if ln.strip()]
+    if not non_empty:
+        return 0, [f"{op_day}: empty revealed bids.csv"]
+
+    if non_empty[0].startswith("NO_TRADE"):
+        if len(non_empty) != 1:
+            errs.append(f"{op_day}: NO_TRADE reveal contains unexpected extra lines ({len(non_empty)})")
+        if f"operating_day={op_day}" not in non_empty[0]:
+            errs.append(f"{op_day}: NO_TRADE reveal operating_day mismatch")
+        return 0, errs
+
+    header = non_empty[0]
+    data_lines = non_empty[1:]
+    instrument = str(cdata.get("instrument", "")).upper()
+    is_caiso = expected_iso == "CAISO" or "CAISO" in instrument
+
+    if is_caiso:
+        if header != CAISO_POLICY_HEADER:
+            errs.append(f"{op_day}: unexpected CAISO policy CSV header '{header[:80]}'")
+            return len(data_lines), errs
+        seen_keys: set[tuple[str, str]] = set()
+        for idx, ln in enumerate(data_lines, start=1):
+            parts = ln.split(",")
+            if len(parts) != 8:
+                errs.append(f"{op_day}: CAISO row {idx} malformed ({len(parts)} cols != 8)")
+                break
+            r_day, h_str, loc, dam_s, tv_s, mu_s, nbins_s, nu_s = parts
+            if r_day != op_day:
+                errs.append(f"{op_day}: CAISO row {idx} operating_day '{r_day}' != '{op_day}'")
+                break
+            try:
+                h_utc = dt.datetime.fromisoformat(h_str.replace("Z", "+00:00"))
+                if h_utc.tzinfo is None:
+                    raise ValueError("hour_utc missing timezone")
+                h_utc = h_utc.astimezone(dt.timezone.utc)
+            except Exception as exc:
+                errs.append(f"{op_day}: CAISO row {idx} invalid hour_utc '{h_str}' ({exc})")
+                break
+            h_loc_day = h_utc.astimezone(tz_local).date().isoformat()
+            if h_loc_day != op_day:
+                errs.append(
+                    f"{op_day}: CAISO row {idx} hour_utc '{h_str}' falls on local day '{h_loc_day}' != '{op_day}' (cross-day policy overwrite rejected)"
+                )
+                break
+            if allowed_locations and loc not in allowed_locations:
+                errs.append(f"{op_day}: CAISO row {idx} location '{loc}' not in prereg corridors {sorted(allowed_locations)}")
+                break
+            k = (loc, h_utc.isoformat())
+            if k in seen_keys:
+                errs.append(f"{op_day}: CAISO duplicate (location, hour_utc) entry {k}")
+                break
+            seen_keys.add(k)
+            try:
+                dam_v, tv_v, mu_v = float(dam_s), float(tv_s), float(mu_s)
+                n_bins = int(nbins_s)
+                nu_vals = [float(x) for x in nu_s.split(";")]
+            except Exception as exc:
+                errs.append(f"{op_day}: CAISO row {idx} non-numeric field ({exc})")
+                break
+            if not (math.isfinite(dam_v) and math.isfinite(tv_v) and math.isfinite(mu_v)):
+                errs.append(f"{op_day}: CAISO row {idx} non-finite scalar")
+                break
+            if n_bins <= 0 or len(nu_vals) != n_bins or not all(math.isfinite(v) for v in nu_vals):
+                errs.append(f"{op_day}: CAISO row {idx} invalid nu_next vector (len={len(nu_vals)}, n_bins={n_bins})")
+                break
+        return len(data_lines), errs
+
+    # NYISO / PJM canonical order CSV
+    if header != UTC_ORDER_HEADER:
+        errs.append(f"{op_day}: unexpected order CSV header '{header[:80]}'")
+        return len(data_lines), errs
+    for idx, ln in enumerate(data_lines, start=1):
+        parts = ln.split(",")
+        if len(parts) != 7:
+            errs.append(f"{op_day}: order row {idx} malformed ({len(parts)} cols != 7)")
+            break
+        r_day, hr_s, src, snk, mw_s, cap_s, _tag = parts
+        if r_day != op_day:
+            errs.append(f"{op_day}: order row {idx} operating_day '{r_day}' != '{op_day}'")
+            break
+        try:
+            hr = int(hr_s)
+            mw = float(mw_s)
+            cap = float(cap_s)
+        except Exception as exc:
+            errs.append(f"{op_day}: order row {idx} invalid numeric value ({exc})")
+            break
+        if not (0 <= hr <= 23 and math.isfinite(mw) and mw > 0.0 and math.isfinite(cap) and src and snk):
+            errs.append(f"{op_day}: order row {idx} out-of-range values")
+            break
+    return len(data_lines), errs
+
+
+def verify_ledger_dir(root: Path, as_of_utc: dt.datetime | None = None) -> int:
     prereg = root / "prereg.json"
     if not prereg.is_file():
         print(f"FAIL: missing {prereg}")
@@ -159,7 +402,7 @@ def main() -> int:
     gate_t = dt.time.fromisoformat(raw_gate)
     tz_et = ZoneInfo(str(prereg_data.get("market_tz", "America/New_York")))
     expected_iso = str(prereg_data.get("iso", "PJM")).upper()
-    ca_files = _collect_ca_files(root)
+    allowed_locations = {str(x) for x in prereg_data.get("corridors", []) if "->" not in str(x)}
 
     h0 = sha256_bytes(prereg.read_bytes())
     print(f"ISO: {expected_iso} | Gate: Day D-1 {raw_gate} {prereg_data.get('market_tz', 'America/New_York')}")
@@ -167,27 +410,75 @@ def main() -> int:
     expected_prev = h0
     errors: list[str] = []
 
+    prereg_sha = prereg_data.get("code_git_sha")
+    if not _is_clean_sha(prereg_sha):
+        errors.append(f"prereg.json: invalid or dirty code_git_sha '{prereg_sha}'")
+
+    # Map authorized code_git_sha -> earliest timestamp from which that SHA is authorized (UTC)
+    authorized_shas: dict[str, dt.datetime] = {}
+    if _is_clean_sha(prereg_sha):
+        authorized_shas[str(prereg_sha).lower()] = dt.datetime.min.replace(tzinfo=dt.timezone.utc)
+
     prereg_tsa_dir = root / "prereg_tsa"
     prereg_tsrs = sorted(prereg_tsa_dir.glob("prereg.*.tsr")) if prereg_tsa_dir.is_dir() else []
-    prereg_signers: set[str] = set()
-    win_start = prereg_data.get("live_window_start")
+    prereg_authorities: set[str] = set()
+    win_start_str = prereg_data.get("live_window_start")
+    win_end_str = prereg_data.get("live_window_end")
+    w_start = dt.date.fromisoformat(str(win_start_str)) if win_start_str else None
+    w_end = dt.date.fromisoformat(str(win_end_str)) if win_end_str else None
     win_cutoff = (
-        dt.datetime.combine(dt.date.fromisoformat(str(win_start)), dt.time(0, 0), tzinfo=tz_et).astimezone(dt.timezone.utc)
-        if win_start
+        dt.datetime.combine(w_start, dt.time(0, 0), tzinfo=tz_et).astimezone(dt.timezone.utc)
+        if w_start is not None
         else None
     )
     for ptsr in prereg_tsrs:
-        granted, gtime, msha, alg, sfp = parse_tsr(ptsr)
-        crypto_ok, crypto_err = verify_tsr_crypto(prereg, ptsr, ca_files)
-        if not granted or gtime is None or alg != "sha256" or msha != h0 or not crypto_ok:
-            errors.append(f"prereg_tsa/{ptsr.name}: verification failed ({crypto_err or 'invalid token/digest'})")
+        granted, gtime, msha, alg = parse_tsr(ptsr)
+        if not granted or gtime is None or alg != "sha256" or msha != h0:
+            errors.append(f"prereg_tsa/{ptsr.name}: invalid token/alg/SHA-256")
+            continue
+        crypto_ok, auth_name, crypto_err = verify_tsr_pinned(prereg, ptsr, gtime)
+        if not crypto_ok:
+            errors.append(f"prereg_tsa/{ptsr.name}: pinned cryptographic verify failed ({crypto_err})")
             continue
         if win_cutoff is not None and gtime >= win_cutoff:
             errors.append(f"prereg_tsa/{ptsr.name}: genTime {gtime.isoformat()} >= live_window_start {win_cutoff.isoformat()}")
             continue
-        prereg_signers.add(sfp or ptsr.name)
-    if len(prereg_signers) < 2:
-        errors.append(f"prereg_tsa: only {len(prereg_signers)}/2 distinct verified RFC 3161 tokens")
+        prereg_authorities.add(auth_name)
+    if len(prereg_authorities) < 2:
+        errors.append(f"prereg_tsa: only {len(prereg_authorities)}/2 distinct pinned trusted TSA authorities ({sorted(prereg_authorities)})")
+
+    # Verify EVERY addendum under addenda/*.md (unstamped .md is rejected!) and extract time-bounded code SHA pins
+    addenda_dir = root / "addenda"
+    if addenda_dir.is_dir():
+        for md_file in sorted(addenda_dir.glob("*.md")):
+            md_bytes = md_file.read_bytes()
+            a_sha = sha256_bytes(md_bytes)
+            a_tsrs = sorted(addenda_dir.glob(f"{md_file.stem}.*.tsr"))
+            if not a_tsrs:
+                errors.append(f"addenda/{md_file.name}: unstamped addendum missing RFC 3161 .tsr proofs")
+                continue
+            a_authorities: set[str] = set()
+            a_times: list[dt.datetime] = []
+            for atsr in a_tsrs:
+                granted, gtime, msha, alg = parse_tsr(atsr)
+                if not granted or gtime is None or alg != "sha256" or msha != a_sha:
+                    errors.append(f"addenda/{atsr.name}: invalid token/alg/SHA-256")
+                    continue
+                crypto_ok, auth_name, crypto_err = verify_tsr_pinned(md_file, atsr, gtime)
+                if not crypto_ok:
+                    errors.append(f"addenda/{atsr.name}: pinned cryptographic verify failed ({crypto_err})")
+                    continue
+                a_authorities.add(auth_name)
+                a_times.append(gtime)
+            if len(a_authorities) < 2:
+                errors.append(f"addenda/{md_file.name}: only {len(a_authorities)}/2 distinct pinned TSA authorities")
+            else:
+                eff_time = max(a_times)
+                md_text = md_bytes.decode("utf-8", errors="replace")
+                for pinned_sha in _ADDENDUM_SHA_RE.findall(md_text):
+                    ps = pinned_sha.lower()
+                    if ps not in authorized_shas or eff_time < authorized_shas[ps]:
+                        authorized_shas[ps] = eff_time
 
     commits_dir = root / "commits"
     all_dirs = sorted(d for d in commits_dir.iterdir() if d.is_dir()) if commits_dir.is_dir() else []
@@ -201,13 +492,11 @@ def main() -> int:
             continue
         days.append(d)
 
-    now_utc = dt.datetime.now(dt.timezone.utc)
+    now_utc = as_of_utc if as_of_utc is not None else dt.datetime.now(dt.timezone.utc)
     today_local = now_utc.astimezone(tz_et).date()
 
     # Anti-cherry-picking completeness check: every window date whose gate has passed MUST be committed
-    if prereg_data.get("live_window_start") and prereg_data.get("live_window_end"):
-        w_start = dt.date.fromisoformat(str(prereg_data["live_window_start"]))
-        w_end = dt.date.fromisoformat(str(prereg_data["live_window_end"]))
+    if w_start is not None and w_end is not None:
         committed_set = {d.name for d in days}
         cur_d = w_start
         while cur_d <= w_end:
@@ -217,28 +506,16 @@ def main() -> int:
                 errors.append(f"{d_str}: missing required pre-gate commitment (gate {d_gate.isoformat()} passed)")
             cur_d += dt.timedelta(days=1)
 
-    # Verify any TSA-stamped addenda under addenda/*.md
-    addenda_dir = root / "addenda"
-    if addenda_dir.is_dir():
-        for md_file in sorted(addenda_dir.glob("*.md")):
-            a_sha = sha256_bytes(md_file.read_bytes())
-            a_tsrs = sorted(addenda_dir.glob(f"{md_file.stem}.*.tsr"))
-            if not a_tsrs:
-                continue
-            a_signers: set[str] = set()
-            for atsr in a_tsrs:
-                granted, gtime, msha, alg, sfp = parse_tsr(atsr)
-                crypto_ok, crypto_err = verify_tsr_crypto(md_file, atsr, ca_files)
-                if not granted or gtime is None or alg != "sha256" or msha != a_sha or not crypto_ok:
-                    errors.append(f"addenda/{atsr.name}: verification failed ({crypto_err or 'invalid token/digest'})")
-                    continue
-                a_signers.add(sfp or atsr.name)
-            if len(a_signers) < 2:
-                errors.append(f"addenda/{md_file.name}: only {len(a_signers)}/2 distinct verified TSA tokens")
-
     revealed = 0
+    revealed_days: set[str] = set()
+    committed_days: set[str] = set()
     for ddir in days:
         op_day = ddir.name
+        op_date = dt.date.fromisoformat(op_day)
+        committed_days.add(op_day)
+        if w_start is not None and w_end is not None and not (w_start <= op_date <= w_end):
+            errors.append(f"{op_day}: commit outside preregistered window [{w_start}..{w_end}]")
+
         cpath = ddir / "commit.json"
         cbytes = cpath.read_bytes()
         csha = sha256_bytes(cbytes)
@@ -257,23 +534,37 @@ def main() -> int:
             errors.append(f"{op_day}: broken prev_hash chain")
         expected_prev = csha
 
-        d_date = dt.date.fromisoformat(op_day) - dt.timedelta(days=1)
+        d_date = op_date - dt.timedelta(days=1)
         gate_utc = dt.datetime.combine(d_date, gate_t, tzinfo=tz_et).astimezone(dt.timezone.utc)
 
-        valid_signers: set[str] = set()
+        c_code_sha = cdata.get("code_git_sha")
+        if not _is_clean_sha(c_code_sha):
+            errors.append(f"{op_day}: invalid or dirty code_git_sha '{c_code_sha}'")
+        else:
+            c_sha_lo = str(c_code_sha).lower()
+            if c_sha_lo not in authorized_shas:
+                errors.append(f"{op_day}: code_git_sha '{c_code_sha}' not pinned by prereg.json or any verified addendum")
+            elif authorized_shas[c_sha_lo] >= gate_utc:
+                errors.append(
+                    f"{op_day}: addendum pinning '{c_code_sha}' stamped at {authorized_shas[c_sha_lo].isoformat()} >= gate {gate_utc.isoformat()}"
+                )
+
+        valid_authorities: set[str] = set()
         for tsr in sorted(ddir.glob("commit.*.tsr")):
-            granted, gtime, msha, alg, sfp = parse_tsr(tsr)
+            granted, gtime, msha, alg = parse_tsr(tsr)
             if not granted or gtime is None or alg != "sha256" or msha != csha:
                 errors.append(f"{op_day}: {tsr.name} invalid token/alg/SHA-256")
                 continue
-            crypto_ok, crypto_err = verify_tsr_crypto(cpath, tsr, ca_files)
+            crypto_ok, auth_name, crypto_err = verify_tsr_pinned(cpath, tsr, gtime)
             if not crypto_ok:
-                errors.append(f"{op_day}: {tsr.name} cryptographic verify failed ({crypto_err})")
+                errors.append(f"{op_day}: {tsr.name} pinned cryptographic verify failed ({crypto_err})")
                 continue
             if gtime < gate_utc:
-                valid_signers.add(sfp or tsr.name)
-        if len(valid_signers) < 2:
-            errors.append(f"{op_day}: only {len(valid_signers)}/2 distinct valid pre-gate RFC 3161 tokens")
+                valid_authorities.add(auth_name)
+        if len(valid_authorities) < 2:
+            errors.append(
+                f"{op_day}: only {len(valid_authorities)}/2 distinct pinned valid pre-gate RFC 3161 authorities ({sorted(valid_authorities)})"
+            )
 
         rdir = root / "reveals" / op_day
         has_bids = (rdir / "bids.csv").is_file()
@@ -281,10 +572,11 @@ def main() -> int:
         if has_bids != has_salt:
             errors.append(f"{op_day}: partial reveal directory (bids.csv={has_bids}, salt.txt={has_salt})")
         elif not has_bids and not has_salt:
-            if dt.date.fromisoformat(op_day) <= today_local - dt.timedelta(days=2):
+            if op_date <= today_local - dt.timedelta(days=2):
                 errors.append(f"{op_day}: missing required post-settlement reveal (op_day <= {today_local - dt.timedelta(days=2)})")
         elif has_bids and has_salt:
             revealed += 1
+            revealed_days.add(op_day)
             salt = (rdir / "salt.txt").read_text(encoding="utf-8").strip()
             if not re.fullmatch(r"[0-9a-fA-F]{64}", salt):
                 errors.append(f"{op_day}: invalid salt format")
@@ -293,22 +585,50 @@ def main() -> int:
             if salted_leaf(bid_bytes, salt) != cdata.get("leaf_hash"):
                 errors.append(f"{op_day}: revealed bids.csv + salt mismatch against committed leaf_hash")
             else:
-                text = bid_bytes.decode("utf-8", errors="replace").strip()
-                if text.startswith("NO_TRADE"):
-                    n_orders = 0
-                    if f"operating_day={op_day}" not in text:
-                        errors.append(f"{op_day}: NO_TRADE reveal operating_day mismatch")
-                else:
-                    order_lines = [ln for ln in text.splitlines()[1:] if ln.strip()]
-                    n_orders = len(order_lines)
-                    for ln in order_lines:
-                        if not ln.startswith(f"{op_day},"):
-                            errors.append(f"{op_day}: revealed bids.csv row operating_day mismatch")
-                            break
+                n_orders, payload_errs = _validate_reveal_payload(
+                    op_day=op_day,
+                    bid_bytes=bid_bytes,
+                    cdata=cdata,
+                    expected_iso=expected_iso,
+                    tz_local=tz_et,
+                    allowed_locations=allowed_locations,
+                )
+                errors.extend(payload_errs)
                 if cdata.get("n_orders") is not None and n_orders != int(cdata["n_orders"]):
                     errors.append(f"{op_day}: revealed n_orders={n_orders} != committed {cdata.get('n_orders')}")
                 if cdata.get("is_no_trade") is not None and (n_orders == 0) != bool(cdata["is_no_trade"]):
                     errors.append(f"{op_day}: revealed is_no_trade mismatch")
+
+    # Sanity-check settled daily_pnl.csv if published (#6)
+    pnl_csv = root / "daily_pnl.csv"
+    if pnl_csv.is_file() and pnl_csv.stat().st_size > 0:
+        try:
+            with pnl_csv.open("r", encoding="utf-8", newline="") as fh:
+                reader = csv.DictReader(fh)
+                fields = reader.fieldnames or []
+                if not fields or fields[0] != "op_day":
+                    errors.append(f"daily_pnl.csv: first column must be 'op_day', got {fields[:1]}")
+                else:
+                    prev_day = ""
+                    for r_idx, row in enumerate(reader, start=1):
+                        d_s = str(row.get("op_day", "")).strip()
+                        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", d_s):
+                            errors.append(f"daily_pnl.csv row {r_idx}: invalid op_day '{d_s}'")
+                            break
+                        if prev_day and d_s <= prev_day:
+                            errors.append(f"daily_pnl.csv row {r_idx}: non-ascending/duplicate op_day '{d_s}' <= '{prev_day}'")
+                            break
+                        prev_day = d_s
+                        d_o = dt.date.fromisoformat(d_s)
+                        if w_start is not None and w_end is not None and not (w_start <= d_o <= w_end):
+                            errors.append(f"daily_pnl.csv row {r_idx}: op_day '{d_s}' outside window [{w_start}..{w_end}]")
+                        status = str(row.get("status", "")).upper()
+                        if status == "ACTIVE" and d_s not in revealed_days:
+                            errors.append(f"daily_pnl.csv row {r_idx}: ACTIVE settled day '{d_s}' has no verified reveal")
+                        if "fmm_sha256" in row and row["fmm_sha256"] and not re.fullmatch(r"[0-9a-fA-F]{64}", str(row["fmm_sha256"]).strip()):
+                            errors.append(f"daily_pnl.csv row {r_idx}: malformed fmm_sha256")
+        except Exception as exc:
+            errors.append(f"daily_pnl.csv: failed to parse ({exc})")
 
     if errors:
         print("FAIL:")
@@ -317,6 +637,30 @@ def main() -> int:
         return 1
     print(f"PASS: {len(days)} committed day(s) verified ({revealed} revealed), unbroken chain back to H0.")
     return 0
+
+
+def main() -> int:
+    base = Path(__file__).resolve().parent
+    if len(sys.argv) > 1:
+        arg = sys.argv[1]
+        if arg.lower() == "pjm":
+            return verify_ledger_dir(base)
+        return verify_ledger_dir((base / arg).resolve())
+
+    # Default (no args): verify all active live sub-ledgers if present
+    active = [base / name for name in ("nyiso", "caiso") if (base / name / "prereg.json").is_file()]
+    if active:
+        rc = 0
+        for sub in active:
+            print(f"=== Verifying active ledger: {sub.name}/ ===")
+            rc = max(rc, verify_ledger_dir(sub))
+        if (base / "prereg.json").is_file():
+            print(
+                "\n[Note] Legacy root prereg.json (PJM, 2026-12-11) was aborted pre-Day-1 due to "
+                "GridStatus free-tier API cap (0 trades executed). Run `python3 verify.py pjm` to inspect it explicitly."
+            )
+        return rc
+    return verify_ledger_dir(base)
 
 
 if __name__ == "__main__":

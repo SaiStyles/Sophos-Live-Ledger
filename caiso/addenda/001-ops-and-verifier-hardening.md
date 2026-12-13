@@ -1,0 +1,15 @@
+# Addendum 001 — OASIS Error-Retry, Cross-Day Policy Guard, Settlement Provenance & Verifier Hardening
+
+- **Issued prior to Day-3 Gate Closure:** `2026-12-13` (< `22:45:00 America/Los_Angeles` for Operating Day `2026-12-14`)
+- **Immutable Genesis Reference (`caiso/prereg.json` `H0`):** `81e750d9c94f789f27222205aaf65cb7dda9568970cf83d77e2174741e54a7ec`
+- **Previous Pinned Running Code SHA (Day-0 `prereg.json`, tag `caiso-live-v1`):** `cf55aecdbdcf6a94a3389ceee9d31555f014a929`
+- **New Running Code SHA (`Sophos-caiso-live`, tag `caiso-live-v2`):** `df9844c698a68c4f15f394503919ccec608d25a8`
+
+## Zero Alpha / Strategy Change Declaration
+This operational addendum introduces **ZERO changes** to the CAISO 4h physical BESS strategy, Zero-ML Hourly Cycle-Cap Analytical SDP recursion, `100 MW / 400 MWh` LFP asset spec (`86%` RTE, `5–95%` SoC, `$15/MWh` discharge wear, `1.5 cyc/day` cap), `T-75m` lock-time SoC rule, or `TH_SP15_GEN-APND` / `TH_NP15_GEN-APND` universe. Every commit already stamped under `cf55aec` (`2026-12-12`, `2026-12-13`) remains untouched.
+
+## Exact Operational & Verifier Fixes (`cf55aec` -> `df9844c`)
+1. **Cryptographic Root Pinning & Cross-OS / Post-2027 Portability (`audit.py`, `verify.py`):** Hardcoded the 4 authentic public TSA root CA certificates (`DigiCert Trusted Root G4`, `USERTrust RSA`, `GitHub Internal Services Root` + intermediate, `Sigstore TSA Root`) directly in code. Untrusted `tsa_roots/*.pem` files are never loaded, Debian `/etc/ssl/certs/ca-certificates.crt` is no longer required, and `openssl ts -verify -attime <genTime>` preserves verification past leaf expiry (Nov 2027). Added best-effort Bitcoin OpenTimestamps (`.ots`) anchoring.
+2. **Cross-Day Policy Overwrite Rejection (`caiso_runner.py`, `audit.py`, `verify.py`):** Both `parse_canonical_caiso_policy` and the standalone verifiers now strictly verify that every policy row's `hour_utc` maps to `operating_day` in `America/Los_Angeles`, belongs to `prereg.corridors`, and contains zero duplicate `(location, hour_utc)` keys.
+3. **OASIS XML-in-`.csv` Retry & Timer Hardening (`caiso.py`, `daily_caiso_settle.sh`, systemd units):** `_oasis_singlezip_csv` now detects XML `<ERR_CODE>` error payloads wrapped inside `.csv` entries and retries cleanly instead of aborting on attempt 0; added `TimeoutStartSec=300` to `sophos-caiso-commit.service`, a `14:00 PT` retry shot to `sophos-caiso-settle.timer`, per-file `git add`, and `live-verify` gating before pushing settled P&L.
+4. **Settlement Provenance, MTM Capture Transparency & Window Bounds (`caiso_runner.py`, `battery.py`, `market.py`, `requirements-lock.txt`):** `settle_caiso_live_ledger` now reads `BatterySpec`/`MarketSpec` from immutable `prereg.json["risk_limits"]`, enforces `live_window_end = 2027-03-12`, guards against shrinking `daily_pnl.csv` on transient OASIS gaps, logs `settle_code_git_sha`, reports **MTM-Adjusted % of Oracle** alongside Raw % (eliminating >100% Day-1 starting-inventory artifacts), passes `market.price_floor` (`-$150/MWh`) into `OfferCurve.clear`, guards 25h Fall-Back DST in `market.py`, and pins `requirements-lock.txt`.
