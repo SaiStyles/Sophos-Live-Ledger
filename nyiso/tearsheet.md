@@ -4,6 +4,25 @@
 
 ```json
 {
+  "oos_days": 2.0,
+  "net_pnl_$": 0.0,
+  "gross_pnl_$": 0.0,
+  "cong_pnl_$": 0.0,
+  "loss_pnl_$": 0.0,
+  "friction_cost_$": 0.0,
+  "cleared_mwh": 0.0,
+  "net_$/MWh": 0.0,
+  "avg_friction_$/MWh": 0.0,
+  "sharpe": 0.0,
+  "sharpe_ex_best_day": 0.0,
+  "sharpe_ex_top3_days": 0.0,
+  "sortino": 0.0,
+  "profit_factor": 0.0,
+  "win_day_pct": 0.0,
+  "max_dd_$": 0.0,
+  "worst_day_$": 0.0,
+  "best_day_$": 0.0,
+  "t_stat": 0.0,
   "settle_code_git_sha": "f6eddbd06cef9387b5ef1b088978339ca3dd547a"
 }
 ```
@@ -12,3 +31,4 @@
 
     op_day  cleared_mw  gross_pnl  cong_pnl  loss_pnl  friction_cost  net_pnl                                                     price_sha256
 2026-12-12         0.0        0.0       0.0       0.0            0.0      0.0 2c5de7e8bf8766ccffbcb4126fb171477f71f6c9c8904ac8676de08a3cc0102c
+2026-12-13         0.0        0.0       0.0       0.0            0.0      0.0 2004a30a5c187af192bb4a52302e295a76ddb5e8e248f6fadbb6bb0014a99161
