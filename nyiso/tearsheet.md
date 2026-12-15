@@ -4,7 +4,7 @@
 
 ```json
 {
-  "oos_days": 2.0,
+  "oos_days": 3.0,
   "net_pnl_$": 0.0,
   "gross_pnl_$": 0.0,
   "cong_pnl_$": 0.0,
@@ -32,3 +32,4 @@
     op_day  cleared_mw  gross_pnl  cong_pnl  loss_pnl  friction_cost  net_pnl                                                     price_sha256
 2026-12-12         0.0        0.0       0.0       0.0            0.0      0.0 2c5de7e8bf8766ccffbcb4126fb171477f71f6c9c8904ac8676de08a3cc0102c
 2026-12-13         0.0        0.0       0.0       0.0            0.0      0.0 2004a30a5c187af192bb4a52302e295a76ddb5e8e248f6fadbb6bb0014a99161
+2026-12-14         0.0        0.0       0.0       0.0            0.0      0.0 3c2cfdeb0d8be942d56c35c41f0c65a5bb39bf8e1242390966b4e78f27e29376
