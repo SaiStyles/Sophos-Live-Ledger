@@ -1,0 +1,28 @@
+name: Verify Cryptographic Ledger
+
+on:
+  push:
+    branches:
+      - main
+  schedule:
+    # 10:15 UTC = 05:15 EST (15m post NYISO gate) & 02:15 PST (3.5h post CAISO gate)
+    - cron: "15 10 * * *"
+    # 22:45 UTC = 17:45 EST (post NYISO settle retry) & 14:45 PST (30m post CAISO commit)
+    - cron: "45 22 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Sophos-Live-Ledger (read-only)
+        uses: actions/checkout@v4
+
+      - name: Verify Genesis H0, hash chains, pinned 4x RFC 3161 TSAs, reveals & settlements
+        run: |
+          openssl version
+          python3 --version
+          python3 verify.py

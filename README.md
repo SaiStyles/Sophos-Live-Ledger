@@ -1,5 +1,7 @@
 # Sophos — Cryptographically Verified Live US Wholesale Power Audit Ledger
 
+[![Cryptographic Ledger Verification](https://github.com/SaiStyles/Sophos-Live-Ledger/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/SaiStyles/Sophos-Live-Ledger/actions/workflows/verify.yml)
+
 Append-only, zero-trust pre-gate commitment ledger for **Sophos** quantitative power trading & physical BESS bidding engines, stamped daily by **4 independent pinned RFC 3161 Timestamp Authorities** (`DigiCert`, `Sectigo`, `GitHub`, `Sigstore`) plus best-effort Bitcoin **OpenTimestamps** (`.ots`) anchoring.
 
 ## Active Live Book 1 — CAISO 4h Physical BESS (`caiso/`)
