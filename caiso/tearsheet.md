@@ -2,14 +2,14 @@
 
 - **Asset:** `100 MW / 400 MWh` LFP (`86%` RTE, `5–95%` SoC, `$15/MWh` wear, `1.5 cyc/day` cap)
 - **Execution:** Official CAISO OASIS 15-min FMM (`PRC_RTPD_LMP` v3), strict `T-75m` lock-time SoC, Zero-ML Cycle-Cap Analytical SDP (pre-committed `<= 22:45 PT` Day D-1)
-- **Settled Calendar Days:** `4` (`2026-12-12` -> `2026-12-15`, `UNSCORED=0`)
+- **Settled Calendar Days:** `5` (`2026-12-12` -> `2026-12-16`, `UNSCORED=0`)
 - **Settle Code SHA:** `f43098aaead77d7a9cd3f49c6e8d65035804065e`
 
 ## Window-Level Cumulative Hub Summary (Continuous SoC vs. Multi-Day HiGHS MILP Oracle)
 | Hub | Gross-of-GMC Net PnL | `$/kW-mo` | **MTM-Adj % of Oracle** (Raw %) | After `$0.50/MWh` GMC | Window Oracle `$/kW-mo` | Avg Cyc/d | End SoC | Inv MTM |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `TH_NP15_GEN-APND` | `$2,416` | `$0.184` | **`28.26%`** (`20.49%`) | `$0.109` (`19.95%` MTM) | `$0.897` | `0.555` | `58.3%` | `$+916` |
-| `TH_SP15_GEN-APND` | `$28,766` | `$2.189` | **`57.98%`** (`52.74%`) | `$2.082` (`55.41%` MTM) | `$4.151` | `0.762` | `87.3%` | `$+2,859` |
+| `TH_NP15_GEN-APND` | `$13,061` | `$0.795` | **`27.08%`** (`86.13%`) | `$0.714` (`18.29%` MTM) | `$0.923` | `0.661` | `5.0%` | `$-8,955` |
+| `TH_SP15_GEN-APND` | `$40,882` | `$2.489` | **`55.05%`** (`61.80%`) | `$2.384` (`52.46%` MTM) | `$4.027` | `0.822` | `20.9%` | `$-4,465` |
 
 > Note: **MTM-Adj % of Oracle** adds asymmetric physical liquidation/replenishment `inv_mtm_$` (`delta_e * eta_d * max(0, mean_FMM - wear)` on surplus, `(delta_e / eta_c) * mean_FMM` on deficit) so terminal SoC differences against the terminal-SoC-constrained MILP Oracle never inflate short-window capture >100% (F-C2). Per-day rows in `daily_pnl.csv` carry each day's exact `fmm_sha256` price vintage hash.
 
