@@ -4,7 +4,7 @@
 
 ```json
 {
-  "oos_days": 9.0,
+  "oos_days": 10.0,
   "net_pnl_$": 0.0,
   "gross_pnl_$": 0.0,
   "cong_pnl_$": 0.0,
@@ -39,3 +39,4 @@
 2026-12-18         0.0        0.0       0.0       0.0            0.0      0.0 8f3fd669b53fd8e308c0e031b54a76d8e938cbd9e298fcabe13fd1eabdf92bb2
 2026-12-19         0.0        0.0       0.0       0.0            0.0      0.0 22e84c044331803c7648e17f6bd2d3adc9fd3fd1ee63db67183c84aa8cc6c35f
 2026-12-20         0.0        0.0       0.0       0.0            0.0      0.0 4cfdbacb6538a35b678153b21551ecc841b985c6b7a33ec76b4f8dfeee6b8ba5
+2026-12-21         0.0        0.0       0.0       0.0            0.0      0.0 8f5bb308c056fdfe54d21b843cc9f8949d0c60aca429304d32cf2c300d0450a7
