@@ -1,0 +1,2 @@
+operating_day,hour,source,sink,mw,max_bid_spread,tag
+2026-12-24,18,WEST,CENTRL,25.0000,50.0000,NYISO_VS_VL_SPREAD
