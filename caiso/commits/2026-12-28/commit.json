@@ -1,0 +1,11 @@
+{
+  "code_git_sha": "f43098aaead77d7a9cd3f49c6e8d65035804065e",
+  "created_at_utc": "2026-12-27T22:15:10Z",
+  "instrument": "CAISO_BESS_4H_FMM",
+  "is_no_trade": false,
+  "iso": "CAISO",
+  "leaf_hash": "d768d342643ee2b838743a5c6eabf4c66608628fff0f155456a6902f2e11bcc2",
+  "n_orders": 48,
+  "operating_day": "2026-12-28",
+  "prev_hash": "761d2278e400b806235a63815d064d15ea23e55680268d5685e865c05c4d4715"
+}
