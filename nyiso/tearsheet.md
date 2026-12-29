@@ -4,7 +4,7 @@
 
 ```json
 {
-  "oos_days": 16.0,
+  "oos_days": 17.0,
   "net_pnl_$": 856.84,
   "gross_pnl_$": 1005.65,
   "cong_pnl_$": 1202.9,
@@ -13,12 +13,12 @@
   "cleared_mwh": 190.0,
   "net_$/MWh": 4.51,
   "avg_friction_$/MWh": 0.78,
-  "sharpe": 4.72,
-  "sharpe_ex_best_day": -0.77,
-  "sharpe_ex_top3_days": -5.3,
-  "sortino": 25.85,
+  "sharpe": 4.58,
+  "sharpe_ex_best_day": -0.75,
+  "sharpe_ex_top3_days": -5.11,
+  "sortino": 24.33,
   "profit_factor": 22.65,
-  "win_day_pct": 12.5,
+  "win_day_pct": 11.8,
   "max_dd_$": -39.58,
   "worst_day_$": -39.58,
   "best_day_$": 865.01,
@@ -46,3 +46,4 @@
 2026-12-25        75.0     923.75   1055.75   -132.25         58.740  865.010 21e01bb013f82b4aba1de3caca86c15919de5337eb6f866071fae7e4543054f4
 2026-12-26         0.0       0.00      0.00      0.00          0.000    0.000 cee9c227b299c44b9e7b129e0f3c06a455247300b528432d653b81280b403993
 2026-12-27        90.0     101.90    147.15    -45.75         70.488   31.412 7eb5d1177745e7e6d7d089679a65a20ccbfff02fe93fb0fda70c78aa1a7094d8
+2026-12-28         0.0       0.00      0.00      0.00          0.000    0.000 a96b50976b0c1e06b9015830e174205351a72793dbda80da41b0bdf31f5b5d5d
